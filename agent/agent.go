@@ -126,6 +126,11 @@ func (a *agent) describe() device {
 
 // run reports until the service is stopped or the computer shuts down.
 func (a *agent) run(events <-chan event) {
+	// The checks of other devices run beside this loop, which must stay free for a shutdown.
+	ctx, stopChecks := context.WithCancel(context.Background())
+	defer stopChecks()
+	go newCollector(a.cfg, a.uid).run(ctx)
+
 	a.load.sample()
 	time.Sleep(2 * time.Second)
 	a.load.sample()
@@ -168,6 +173,9 @@ func (a *agent) run(events <-chan event) {
 				return
 			case evShutdown, evSleep:
 				abandon()
+				if e == evShutdown {
+					stopChecks()
+				}
 				state := map[event]string{evShutdown: "shutdown", evSleep: "sleep"}[e]
 				a.sayGoodbye(state)
 				if e == evShutdown {

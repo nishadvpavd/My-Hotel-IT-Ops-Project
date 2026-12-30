@@ -28,7 +28,7 @@ beforeEach(async () => {
   await pool.query('TRUNCATE alert_settings, emailed_alerts, alert_emails, devices CASCADE');
   org = await makeOrg('MAIL' + ++n, 'chain', ['NORTH', 'SOUTH']); [north, south] = org.branches;
 });
-const device = (branch, hostname, more = {}) => pool.query(`INSERT INTO devices (org_id, branch_id, uid, source, kind, hostname, reachable, readings) VALUES ($1,$2,$3,'agent',$4,$3,$5,$6)`,
+const device = (branch, hostname, more = {}) => pool.query(`INSERT INTO devices (org_id, branch_id, uid, source, kind, hostname, reachable, readings, last_reachable_at) VALUES ($1,$2,$3,'agent',$4,$3,$5,$6,now())`,
   [org.id, branch, hostname, more.kind ?? 'server', more.reachable ?? true, more.readings ?? {}]);
 const disk = free => ({ disks: [{ name: 'C:', totalBytes: 1000, freeBytes: free }] });
 const read = (hostname, readings) => pool.query('UPDATE devices SET readings = $2 WHERE uid = $1', [hostname, readings]);
@@ -119,10 +119,13 @@ test('a hotel changes its rules without touching another hotel', async () => {
   await save(north, ['it@north.example'], { 'disk-space': { level: 'warn', warn: 30, crit: 20 } }); assert.deepEqual(await levels(), { N: 'warn' });
   await save(north, ['it@north.example'], { 'disk-space': { warn: 30, crit: '' } }); assert.deepEqual(await levels(), { N: 'warn' });
   await save(north, ['it@north.example'], { 'disk-space': { level: 'off' } }); assert.deepEqual(await levels(), {});
-  await device(south, 'PC', { kind: 'computer', reachable: false });
+  await device(south, 'TILL', { kind: 'pos', reachable: false });
   await save(south, ['it@south.example'], { unreachable: { email: false } });
   assert.deepEqual(await run(), [], 'high, but not emailed');
-  assert.deepEqual(await levels(), { PC: 'crit' });
+  assert.deepEqual(await levels(), { TILL: 'crit' });
+  await pool.query("UPDATE devices SET unreachable_since = now() - interval '4 minutes' WHERE uid = 'TILL'");
+  await save(south, ['it@south.example'], { unreachable: { wait: 5 } }); assert.deepEqual(await levels(), {});
+  await save(south, ['it@south.example'], { unreachable: { wait: 3 } }); assert.deepEqual(await levels(), { TILL: 'crit' });
   assert.deepEqual((await org.admin('GET', '/devices')).body.find(d => d.hostname === 'N').alerts, []);
 });
 

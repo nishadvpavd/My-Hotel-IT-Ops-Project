@@ -3,7 +3,7 @@ import { tenant, readers, managers, orgAdmins, audit, openBranch } from '../auth
 import { hashPassword, temporaryPassword, newToken, hashToken } from '../secrets.js';
 import { readUsername } from './platform.js';
 import { RETIRED } from '../assets.js';
-import { DEVICE_STATUS } from '../current-alerts.js';
+import { DEVICES, DEVICE_STATUS } from '../current-alerts.js';
 import * as v from '../validate.js';
 
 /** Branches, users, agent keys, the chain overview and the audit log of one organisation. */
@@ -13,20 +13,20 @@ const lockOrg = (db, req) => db.query('SELECT pg_advisory_xact_lock(hashtextexte
 /* ---------- overview across branches ---------- */
 organisation.get('/overview', readers, async (req, res) => {
   const rows = await tenant(req, async db => (await db.query(`
-    SELECT b.id, b.code, b.name, b.city, a.assets, a."warrantySoon", a."warrantyEnded", v.vlans, d.*
-    FROM branches b
+    SELECT o.id, o.code, o.name, o.city, a.assets, a."warrantySoon", a."warrantyEnded", v.vlans, d.*
+    FROM branches o
     CROSS JOIN LATERAL (SELECT count(*)::int AS assets,
         (count(*) FILTER (WHERE warranty_end BETWEEN current_date AND current_date + 60))::int AS "warrantySoon",
         (count(*) FILTER (WHERE warranty_end < current_date))::int AS "warrantyEnded"
-      FROM assets WHERE branch_id = b.id AND NOT status = ANY($1)) a
-    CROSS JOIN LATERAL (SELECT count(*)::int AS vlans FROM vlans WHERE branch_id = b.id) v
+      FROM assets WHERE branch_id = o.id AND NOT status = ANY($1)) a
+    CROSS JOIN LATERAL (SELECT count(*)::int AS vlans FROM vlans WHERE branch_id = o.id) v
     CROSS JOIN LATERAL (SELECT count(*)::int AS devices,
         (count(*) FILTER (WHERE s = 'online'))::int AS online,
         (count(*) FILTER (WHERE s = 'unreachable'))::int AS unreachable,
         (count(*) FILTER (WHERE s = 'silent'))::int AS silent,
         (count(*) FILTER (WHERE s = 'off'))::int AS off
-      FROM (SELECT ${DEVICE_STATUS} AS s FROM devices d WHERE d.branch_id = b.id) x) d
-    WHERE b.active ORDER BY b.name`, [RETIRED])).rows);
+      FROM (SELECT ${DEVICE_STATUS} AS s FROM ${DEVICES} WHERE d.branch_id = o.id) x) d
+    WHERE o.active ORDER BY o.name`, [RETIRED])).rows);
   res.json(rows);
 });
 

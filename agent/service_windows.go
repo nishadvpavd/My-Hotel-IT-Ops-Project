@@ -163,7 +163,7 @@ func addService(program string) error {
 	}
 	if s == nil {
 		s, err = m.CreateService(serviceName, program, mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "Hotel IT Operations agent",
-			Description: "Reports this computer's details, disks and memory to the Hotel IT Operations Console."})
+			Description: "Reports this computer, and the devices it was told to check, to the Hotel IT Operations Console."})
 		if err != nil {
 			return fmt.Errorf("cannot create the service: %w", err)
 		}
@@ -200,7 +200,7 @@ func removeService() error {
 	if err := s.Delete(); err != nil {
 		return err
 	}
-	for _, name := range []string{"config.json", "agent.log", "agent.log.old"} {
+	for _, name := range []string{"config.json", listName, "agent.log", "agent.log.old"} {
 		if err := os.Remove(filepath.Join(configDir(), name)); err != nil && !os.IsNotExist(err) {
 			return err
 		}

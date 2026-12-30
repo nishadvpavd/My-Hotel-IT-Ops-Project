@@ -155,11 +155,15 @@ function vlanDialog(v) {
 /* ---------- monitored devices ---------- */
 const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'], off: ['', 'Switched off'] };
 const LEVEL = { crit: 'High', warn: 'Warning' };
+const usable = n => typeof n === 'number';
 const share = (used, total) => total ? Math.round(used / total * 100) : null;
-function readings({ disks = [], memory, supplies = [] }) {
+function readings({ disks = [], memory, supplies = [], latencyMs, lossPercent, dropsLastHour }, online) {
   const out = disks.filter(d => d.totalBytes && d.freeBytes !== null).map(d => `${d.name} ${share(d.totalBytes - d.freeBytes, d.totalBytes)}% full`);
   if (memory?.totalBytes && memory.usedBytes !== null) out.push(`RAM ${share(memory.usedBytes, memory.totalBytes)}% used`);
   supplies.filter(s => s.percent !== null).forEach(s => out.push(`${s.name} ${s.percent}% left`));
+  if (online && usable(latencyMs)) out.push(`Answers in ${latencyMs < 1 ? 'under 1' : Math.round(latencyMs)} ms`);
+  if (online && lossPercent > 0) out.push(`${lossPercent}% of checks lost`);
+  if (dropsLastHour > 0) out.push(`Connection lost ${dropsLastHour === 1 ? 'once' : `${dropsLastHour} times`} in the last hour`);
   return out.length ? out.map(x => html`<div>${x}</div>`) : '—';
 }
 export async function devices(page) {
@@ -167,19 +171,63 @@ export async function devices(page) {
   // Devices with the most serious problems come first.
   const weight = d => d.alerts.some(a => a.level === 'crit') ? 0 : d.alerts.length ? 1 : 2, abnormal = rows.filter(d => d.alerts.length).length;
   rows.sort((a, b) => weight(a) - weight(b));
-  show(page, html`${head('Monitored devices', 'The latest report from agents and network collectors.', html`${abnormal > 0 && html`<label class="check"><input type="checkbox" id="abnormal"> Only the ${abnormal} with a problem</label>`}<button class="btn" id="refresh">Refresh</button>`)}
+  show(page, html`${head('Monitored devices', 'The latest report from agents and network collectors.', html`${abnormal > 0 && html`<label class="check"><input type="checkbox" id="abnormal"> Only the ${abnormal} with a problem</label>`}${can.manage() && html`<button class="btn" id="list">Device list for a collector</button>`}<button class="btn" id="refresh">Refresh</button>`)}
     <div class="panel">${!rows.length ? html`<div class="empty">No device has reported yet. ${can.manage() && html`Create a key under <a href="#keys">Agent keys</a> for each agent or collector.`}</div>` : html`<div class="scroll"><table>
       <thead><tr><th>Device</th>${allBranches() && html`<th>Branch</th>`}<th>Status</th><th>Address</th><th>Readings</th><th>Last report</th><th>Asset record</th></tr></thead>
       <tbody>${rows.map(d => html`<tr data-abnormal="${d.alerts.length ? 1 : 0}"><td><button class="link" data-open="${d.id}">${d.hostname || d.uid}</button><div class="sub">${[d.kind, d.manufacturer, d.model].filter(Boolean).join(' · ')}</div><div class="sub">${d.os}</div></td>${allBranches() && html`<td>${d.branchName}</td>`}
         <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}${problems(d)}</td>
-        <td class="mono">${d.ip || '—'}<div class="sub mono">${d.mac}</div></td><td>${readings(d.readings)}</td><td title="${fmtTime(d.lastReportAt)}">${ago(d.lastReportAt)}</td>
-        <td>${d.assetId ? html`${d.assetName}<div class="sub mono">${d.assetTag}</div>` : can.edit() ? html`<button class="btn small" data-add="${d.id}">Add to assets</button>` : 'None'}</td></tr>`)}</tbody></table></div>`}</div>`);
+        <td class="mono">${d.ip || '—'}<div class="sub mono">${d.mac}</div></td><td>${readings(d.readings, d.status === 'online')}</td><td title="${fmtTime(d.lastReportAt)}">${ago(d.lastReportAt)}</td>
+        <td>${d.assetId ? html`${d.assetName}<div class="sub mono">${d.assetTag}</div>` : can.edit() ? html`<button class="btn small" data-add="${d.id}">Add to assets</button>` : 'None'}
+          ${can.manage() && d.status !== 'online' && html`<div><button class="btn small" data-remove="${d.id}">Remove</button></div>`}</td></tr>`)}</tbody></table></div>`}</div>`);
   $('#abnormal', page)?.addEventListener('change', e => { for (const tr of page.querySelectorAll('[data-abnormal="0"]')) tr.hidden = e.target.checked; });
   for (const b of page.querySelectorAll('[data-open]')) b.addEventListener('click', () => deviceDetails(rows.find(d => d.id === b.dataset.open)).catch(e => toast(e.message)));
   $('#refresh', page).addEventListener('click', route);
+  $('#list', page)?.addEventListener('click', listDialog);
+  for (const b of page.querySelectorAll('[data-remove]')) b.addEventListener('click', async () => {
+    if (!confirm('Remove this device from monitoring? Its asset record stays. If an agent or collector still reports on it, it comes back.')) return;
+    b.disabled = true;
+    try { await api('DELETE', '/devices/' + b.dataset.remove); toast('Device removed'); route(); } catch (e) { b.disabled = false; toast(e.message); }
+  });
   for (const b of page.querySelectorAll('[data-add]')) b.addEventListener('click', async () => {
     b.disabled = true;
     try { await api('POST', `/devices/${b.dataset.add}/asset`, {}); toast('Asset added'); route(); } catch (e) { b.disabled = false; toast(e.message); }
+  });
+}
+
+/** Makes the file that tells a collector what to check. */
+function listDialog() {
+  let form;
+  // Networks to watch for unknown devices, from the VLAN map. Nobody but the hotel knows which ones are for guests, so none is chosen in advance.
+  const networks = async () => {
+    const el = $('#nets', form), branchId = form.elements.branchId?.value ?? state.branches[0]?.id;
+    show(el, '');
+    if (!branchId) return;
+    const list = (await api('GET', '/vlans?' + new URLSearchParams({ branchId }))).filter(v => +v.subnet?.split('/')[1] >= 16 && +v.subnet.split('/')[1] <= 30);
+    if ((form.elements.branchId?.value ?? branchId) !== branchId) return;
+    show(el, html`<fieldset class="checks"><legend>Also watch these networks for unknown devices</legend>
+      ${list.map(v => html`<label class="check"><input type="checkbox" name="net" data-name="${v.name}" data-ip="${v.subnet}"> VLAN ${v.vid}, ${v.name} <span class="sub mono">${v.subnet}</span></label>`)}
+      <p class="sub">${list.length ? 'Choose staff and equipment networks. Leave guest networks out, because every guest’s phone there is unknown.' : 'Add your networks with their subnets on the VLAN map first.'}</p></fieldset>`);
+  };
+  dialog({
+    title: 'Device list for a collector', submit: 'Download',
+    body: html`<div class="stack"><p>A collector is the monitoring agent on one PC or server in the branch that is always on. It checks the connection of printers, switches, access points, phones, cameras and other devices, and reads printer toner.</p>
+      <p>The list holds the assets in service that have an IP address. You can add or remove lines in Excel. Put it in the same folder as itops-agent.exe on that PC and open the program.</p>
+      <div class="grid">${branchField()}</div><div id="nets"></div></div>`,
+    ready: f => { form = f; f.elements.branchId?.addEventListener('change', networks); networks(); },
+    send: async f => {
+      const { branchId } = withBranch(f), chosen = [...form.querySelectorAll('[name=net]:checked')].map(x => x.dataset), rows = await api('GET', '/device-list?' + new URLSearchParams({ branchId }));
+      if (!rows.length && !chosen.length) throw new Error('No asset of this branch has an IP address yet. Add the addresses under Assets first.');
+      // A name that starts like a formula would be run by Excel.
+      const cell = x => `"${String(x).replace(/^[=+\-@\s]+/, '').replaceAll('"', '""')}"`;
+      const lines = [...rows, ...chosen.map(n => ({ id: '', name: n.name, type: 'network', ip: n.ip }))];
+      const text = ['id,name,type,ip,port', ...lines.map(r => [r.id, r.name.slice(0, 90), r.type, r.ip, ''].map(cell).join(','))].join('\r\n') + '\r\n';
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/csv' }));
+      link.download = `itops-devices-${state.branches.find(b => b.id === branchId).code.toLowerCase()}.csv`;
+      link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      return [`${rows.length} ${rows.length === 1 ? 'device' : 'devices'}`, chosen.length && `${chosen.length} ${chosen.length === 1 ? 'network' : 'networks'}`].filter(Boolean).join(' and ');
+    },
+    done: what => toast(`${what} in the list`)
   });
 }
 
@@ -229,6 +277,35 @@ export async function software(page) {
   for (const b of page.querySelectorAll('[data-withdraw]')) b.addEventListener('click', () => send(b, '/software/withdraw', [approved[b.dataset.withdraw]], 'Approval withdrawn'));
   $('#all', page)?.addEventListener('click', () => dialog({ title: `Approve all ${unknown.length}?`, body: html`<p>Every program and service in this list will count as known in its hotel.</p>`, submit: 'Approve all',
     send: () => api('POST', '/software/approve', { items: unknown.map(({ branchId, kind, key }) => ({ branchId, kind, key })) }), done: route }));
+}
+
+/* ---------- unknown devices on the network ---------- */
+export async function unknownDevices(page) {
+  const { networks, unknown, known } = await api('GET', '/network-devices?' + new URLSearchParams({ branchId: state.branchId }));
+  // Phones and laptops can make up an address for each network. It says so in the first byte.
+  const made = d => parseInt(d.mac.slice(0, 2), 16) & 2, where = allBranches() && html`<th>Branch</th>`, branch = d => allBranches() && html`<td>${d.branchName}</td>`;
+  const what = d => html`<td><b>${d.name || d.ip}</b><div class="sub mono">${d.mac}</div>${made(d) > 0 && html`<div class="sub">Made-up address, usual for phones and laptops on Wi-Fi</div>`}</td>${branch(d)}
+    <td class="mono">${d.ip}<div class="sub">${d.network}</div>${d.assetName && html`<div class="sub">Address of asset ${d.assetName}</div>`}</td>`;
+  show(page, html`${head('Unknown devices', 'Devices that appeared on a watched network and that nobody approved. An approval counts for that hotel.', can.edit() && unknown.length > 1 && html`<button class="btn" id="all">Approve all ${unknown.length}</button>`)}
+    <div class="panel"><div class="panel-head"><h2>Not approved</h2></div>${!unknown.length ? html`<div class="empty">${networks.length ? 'No unknown device has appeared.' : html`No network is watched yet. ${can.manage() && html`Under <a href="#devices">Monitored devices</a>, open “Device list for a collector” and choose the networks to watch.`}`}</div>` : html`<div class="scroll"><table>
+      <thead><tr><th>Device</th>${where}<th>Address</th><th>First seen</th><th>Last seen</th><th></th></tr></thead>
+      <tbody>${unknown.map(d => html`<tr>${what(d)}<td title="${fmtTime(d.firstSeenAt)}">${ago(d.firstSeenAt)}</td><td title="${fmtTime(d.lastSeenAt)}">${ago(d.lastSeenAt)}</td>
+        <td>${can.edit() && html`<button class="btn small" data-approve="${d.id}">Approve</button>`}</td></tr>`)}</tbody></table></div>`}</div>
+    ${networks.length > 0 && html`<div class="panel"><div class="panel-head"><h2>Watched networks</h2></div><div class="scroll"><table><thead><tr><th>Network</th>${where}<th>Devices found</th><th>Last look</th></tr></thead>
+      <tbody>${networks.map(n => html`<tr><td><b>${n.name}</b><div class="sub mono">${n.cidr}</div></td>${branch(n)}<td>${n.found}${n.learning && html`<div class="sub">Everything found until ${fmtTime(new Date(+new Date(n.firstSeenAt) + 86400_000))} counts as known</div>`}
+        ${n.found === 0 && html`<div class="sub">The PC is not in this network, and no switch or firewall in its device list told it which devices are there</div>`}</td><td title="${fmtTime(n.lastReportAt)}">${ago(n.lastReportAt)}</td></tr>`)}</tbody></table></div></div>`}
+    ${known.length > 0 && html`<div class="panel"><div class="panel-head"><h2>Known</h2><span class="sub">Look through this list once, because it holds everything found in the first day</span></div><div class="scroll"><table><thead><tr><th>Device</th>${where}<th>Address</th><th>Known because</th><th>Last seen</th><th></th></tr></thead>
+      <tbody>${known.map(d => html`<tr>${what(d)}<td>${d.approvedAt ? html`Approved by ${d.approvedBy}<div class="sub">${fmtTime(d.approvedAt)}</div>` : d.baseline ? 'Found in the first day' : 'It has the agent'}</td><td title="${fmtTime(d.lastSeenAt)}">${ago(d.lastSeenAt)}</td>
+        <td>${can.edit() && (d.approvedAt || d.baseline) && html`<button class="btn small" data-withdraw="${d.id}">Not known</button>`}</td></tr>`)}</tbody></table></div></div>`}`);
+  const send = async (button, path, id, message) => {
+    button.disabled = true;
+    try { await api('POST', path, { ids: [id] }); toast(message); route(); } catch (e) { button.disabled = false; toast(e.message); }
+  };
+  for (const b of page.querySelectorAll('[data-approve]')) b.addEventListener('click', () => send(b, '/network-devices/approve', b.dataset.approve, 'Approved for this hotel'));
+  for (const b of page.querySelectorAll('[data-withdraw]')) b.addEventListener('click', () => send(b, '/network-devices/withdraw', b.dataset.withdraw, 'Marked as unknown'));
+  const first = unknown.slice(0, 1000);
+  $('#all', page)?.addEventListener('click', () => dialog({ title: `Approve all ${first.length}?`, body: html`<p>Every device in this list will count as known in its hotel.</p>`, submit: 'Approve all',
+    send: () => api('POST', '/network-devices/approve', { ids: first.map(d => d.id) }), done: route }));
 }
 
 /* ---------- import ---------- */

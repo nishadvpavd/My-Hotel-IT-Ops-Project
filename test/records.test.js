@@ -1,6 +1,6 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { call, makeOrg, pool, setup, teardown } from './helpers.js';
+import { call, makeOrg, makeUser, pool, setup, signIn, teardown } from './helpers.js';
 import { createAgentApp } from '../src/app.js';
 
 let org, A, B;
@@ -78,6 +78,57 @@ test('importing console data is previewed, repeatable and leaves licence keys ou
   assert.equal((await send({ data: { hello: 1 } })).status, 400);
 });
 
+test('a collector checks devices, and a computer with an agent stays one device', async () => {
+  const c = await makeOrg('NET', 'chain', ['N1', 'N2']), [N1, N2] = c.branches;
+  const keyFor = async branchId => (await c.admin('POST', '/agent-keys', { branchId, name: 'k' })).body.key;
+  const k1 = await keyFor(N1), k2 = await keyFor(N2);
+  const report = (key, source, devices) => call('POST', '/agent/v1/report', { source, devices }, { headers: { Authorization: 'Bearer ' + key } });
+  const add = async (branchId, name, category, ip, more) => (await c.admin('POST', '/assets', { branchId, name, category, ip, ...more })).body.id;
+  const printer = await add(N1, 'Printer', 'printer', '10.0.0.5'), pc = await add(N1, 'PC', 'Desktop', '10.0.0.6', { serial: 'PC6' });
+  await add(N1, 'Gone', 'Printer', '10.0.0.7', { status: 'Retired' }); await add(N1, 'No address', 'Printer', '');
+  assert.deepEqual((await c.admin('GET', '/device-list?branchId=' + N1)).body, [{ id: printer, name: 'Printer', type: 'printer', ip: '10.0.0.5' }, { id: pc, name: 'PC', type: 'computer', ip: '10.0.0.6' }]);
+
+  const checked = (id, more = {}) => ({ uid: 'asset:' + id, inventory: { collector: 'serial:COL' }, readings: { lossPercent: 0, dropsLastHour: 0, latencyMs: 1 }, ...more });
+  const agent = (uid, more = {}) => ({ uid, kind: 'computer', hostname: uid, inventory: { powerState: 'running' }, ...more });
+  const ok = async r => assert.equal((await r).status, 200);
+  await ok(report(k1, 'agent', [agent('serial:COL')]));
+  await ok(report(k1, 'agent', [agent('serial:PC6', { serial: 'PC6' })]));
+  await ok(report(k1, 'collector', [checked(printer, { kind: 'printer', hostname: 'Printer', readings: { printerErrors: ['jammed'], dropsLastHour: 0 } }), checked(pc, { kind: 'computer', hostname: 'PC', ip: '10.0.0.6' })]));
+  // The other branch uses the same address. That is another computer.
+  await ok(report(k2, 'agent', [agent('serial:PC9', { ip: '10.0.0.6' })]));
+  const list = async () => Object.fromEntries((await c.admin('GET', '/devices')).body.map(d => [d.hostname, d]));
+  const alerts = async () => (await c.admin('GET', '/alerts')).body.map(a => `${a.name} ${a.code}`);
+  let now = await list();
+  assert.deepEqual(Object.keys(now).sort(), ['Printer', 'serial:COL', 'serial:PC6', 'serial:PC9']);
+  assert.deepEqual([now.Printer.assetId, now['serial:PC6'].readings.latencyMs, now['serial:PC9'].readings.latencyMs], [printer, 1, undefined]);
+  assert.deepEqual((await c.admin('GET', '/overview')).body.map(b => b.devices), [3, 1]);
+  assert.deepEqual(await alerts(), ['Printer printer']);
+
+  // A PC that says it switched off, or whose firewall drops the checks, is no lost connection.
+  await ok(report(k1, 'collector', [checked(printer, { reachable: false }), checked(pc, { reachable: false })]));
+  assert.deepEqual(await alerts(), ['Printer connection']);
+  await pool.query("UPDATE devices SET last_report_at = now() - interval '1 hour' WHERE uid = 'serial:PC6'");
+  assert.deepEqual(await alerts(), ['Printer connection', 'serial:PC6 connection']);
+  assert.match((await list())['serial:PC6'].alerts[0].text, /not reachable on the network/);
+  await ok(report(k1, 'collector', [checked(printer), checked(pc)]));
+  assert.match((await list())['serial:PC6'].alerts[0].text, /still answers/);
+
+  // The branch loses the internet: one alert.
+  await pool.query("UPDATE devices SET last_report_at = now() - interval '1 hour' WHERE branch_id = $1", [N1]);
+  assert.deepEqual(await alerts(), ['N1 branch']);
+
+  await makeUser(c.id, 'n2', 'manager', [N2]); await makeUser(c.id, 'look', 'viewer');
+  const n2 = await signIn('NET', 'n2'), look = await signIn('NET', 'look');
+  assert.deepEqual((await n2('GET', '/device-list?branchId=' + N1)).body, []);
+  assert.equal((await n2('DELETE', '/devices/' + now.Printer.id)).status, 404);
+  assert.equal((await look('DELETE', '/devices/' + now.Printer.id)).status, 403);
+  assert.equal((await look('GET', '/device-list?branchId=' + N1)).status, 403);
+  assert.equal((await c.admin('DELETE', '/devices/' + now.Printer.id)).status, 200);
+  assert.equal((await list()).Printer, undefined);
+  assert.equal((await c.admin('GET', '/audit')).body[0].action, 'Monitored device removed');
+  for (const readings of [{ printerErrors: ['fire'] }, { printerErrors: 'jammed' }, { lossPercent: 101 }, { dropsLastHour: 1.5 }]) assert.equal((await report(k1, 'collector', [{ uid: 'x', readings }])).status, 400);
+});
+
 test('agents report devices for their own branch only', async () => {
   const { body: { key } } = await org.admin('POST', '/agent-keys', { branchId: A, name: 'Collector' });
   const report = (devices, k = key, source = 'collector') => call('POST', '/agent/v1/report', { source, devices }, { headers: { Authorization: 'Bearer ' + k, 'X-ITOps': '' } });
@@ -103,7 +154,7 @@ test('agents report devices for their own branch only', async () => {
   assert.deepEqual((await org.admin('GET', '/overview')).body.map(b => [b.name, b.devices, b.unreachable, b.silent]), [['A', 2, 1, 1], ['B', 0, 0, 0]]);
 
   // Alerts for the same moment, and a PC that said it was switching off.
-  assert.deepEqual((await org.admin('GET', '/alerts')).body.map(a => [a.name, a.branchName, a.level, a.code]), [['lobby-printer', 'A', 'crit', 'connection'], ['pc-1', 'A', 'warn', 'connection'], ['pc-1', 'A', 'warn', 'disk-space']]);
+  assert.deepEqual((await org.admin('GET', '/alerts')).body.map(a => [a.name, a.branchName, a.level, a.code]), [['lobby-printer', 'A', 'crit', 'connection'], ['lobby-printer', 'A', 'warn', 'supply'], ['pc-1', 'A', 'warn', 'connection'], ['pc-1', 'A', 'warn', 'disk-space']]);
   await pool.query(`UPDATE devices SET inventory = inventory || '{"powerState":"shutdown"}' WHERE uid = 'pc-1'`);
   assert.deepEqual([(await one('pc-1')).status, (await one('pc-1')).alerts.map(a => a.code), (await org.admin('GET', '/overview')).body[0].off], ['off', ['disk-space'], 1]);
 

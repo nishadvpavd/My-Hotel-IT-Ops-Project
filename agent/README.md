@@ -15,6 +15,41 @@ The agent sends a real report before it installs anything, so a wrong address or
 
 The program is not signed yet, so Windows SmartScreen may warn about an unknown publisher. Compare the file with `SHA256SUMS.txt` before you choose **More info**, **Run anyway**: `Get-FileHash itops-agent.exe`
 
+## Check printers, switches and other devices
+
+One computer in each branch can also check the devices that cannot run an agent. Choose a server or a PC that is always on and that can reach these devices: a firewall between VLANs may have to allow it.
+
+1. In the console, open **Monitored devices** and choose **Device list for a collector**. The list holds the assets of the branch that are in service and have an IP address.
+2. Look through the list in Excel if you like, and save it as CSV. The columns are `id`, `name`, `type`, `ip` and `port`. Leave `id` empty for a device that has no asset record. `port` is only for a device that ignores pings and the usual ports.
+3. Put the file in the same folder as `itops-agent.exe` on that computer, open the program and type `yes` when it asks about the list.
+
+To change the list later, do the same again. `itops-agent check list.csv` tries every device at once and shows the result, without sending anything.
+
+| | |
+| --- | --- |
+| Connection | A ping every 30 seconds, and if there is no answer, a try to connect to the usual ports. After three checks without an answer, about a minute and a half, the console shows the device as not reachable. Two answers in a row clear it. |
+| Unstable connection | Three drops within an hour, or a fifth of the last 20 checks without an answer |
+| Printers | Toner and other supplies, paper jam, open door and similar, serial number and model, every 5 minutes over SNMP |
+| Switches, access points and others | Description, model, serial number and time since the last start, every hour over SNMP |
+
+SNMP must be switched on in the printer, for reading only. The agent uses SNMP version 2c or 1, which is **not encrypted**: someone who can listen in that network can read the community, which works like a password. Use a community that can only read, and keep printers and switches in a VLAN without guests. If it is not `public`, give it at installation. SNMP version 3 is not supported yet.
+
+A PC in the list that has its own agent stays one device in the console and gives one alert. A PC without an agent may simply be switched off, so that is only a warning.
+
+One computer can check 1000 devices. Only IPv4 addresses can be checked.
+
+## Watch for unknown devices
+
+The same computer can watch networks and report every device in them, so the console can show one that nobody approved.
+
+- When you download the device list, choose the networks to watch. They come from the VLAN map. Or add a line to the list with the type `network` and an address such as `10.1.10.0/24`, from /16 to /30.
+- **Leave guest networks out**, also as a part of a larger network. Every guest's phone there would be unknown.
+- Every 15 minutes the agent pings each address and then reads which MAC address answered for it. For the network that the computer itself is in, that is enough. A router does not pass MAC addresses on, so for other networks the switch or firewall that routes between them must be in the device list, with SNMP on.
+- Everything found in the first day counts as known. Look through that list once.
+- `itops-agent check list.csv` shows how many devices it finds in each network.
+
+A device is told by its MAC address. Someone who copies the address of a known device is not noticed, so this does not replace network access control (802.1X) on the switches. Phones that make up a new address for a network show as new again. An intrusion detection system may notice the pings, so tell whoever runs it.
+
 ## Install without questions
 
 As administrator:
@@ -26,11 +61,13 @@ itops-agent.exe install --server https://console.example.com --key itops_...
 | Option | Use |
 | --- | --- |
 | `--fingerprint` | Certificate fingerprint of a console in the local network |
+| `--devices` | Device list for a computer that checks other devices. Without it, a list from before stays in use. |
+| `--snmp-community` | Read community of printers and switches, when it is not `public` |
 | `--kind` | `computer`, `laptop`, `server` or `pos`, when the automatic choice is wrong. Lost contact with a `server` is a critical alert, so use it for a PC that must always be on. |
 
 A key in a script can be read by everyone who can read the script. Do not put one in a Group Policy script in SYSVOL, which every domain user can read. Use a share that only administrators and the computers can open.
 
-`itops-agent status` shows the settings and sends a report. `itops-agent show` prints what would be sent and sends nothing. `itops-agent uninstall` removes the agent.
+`itops-agent status` shows the settings and sends a report. `itops-agent show` prints what would be sent and sends nothing. `itops-agent devices list.csv` changes the device list and `itops-agent devices off` stops the checks. `itops-agent uninstall` removes the agent.
 
 ## What it sends
 
@@ -45,6 +82,8 @@ A key in a script can be read by everyone who can read the script. Do not put on
 - Installed programs with version and maker, and Windows services with their file. They are sent when they change, and once a day.
 - That the computer is being switched off or going to sleep, so the console can tell this from a lost connection
 
+A computer with a device list also sends, for each device in it, the name, type and address from the list, whether and how fast it answers, and what it says about itself over SNMP. If it watches networks, it also sends the MAC address, IP address and name of every device it finds there.
+
 Apart from the readings, which go with every report, these are read every 15 minutes, and missing updates every 6 hours.
 
 It does not read the contents of files, browsing or anything on the screen. The path of a program that one user installed can hold that user's name.
@@ -58,9 +97,9 @@ It does not read the contents of files, browsing or anything on the screen. The 
 
 ## Security
 
-- **It only sends.** It opens no port and takes no commands from the console. The only thing it reads in an answer is when to report next.
+- **It takes no orders.** It opens no port and takes no commands from the console, so the console cannot make it check other addresses. Only an administrator of the computer can change its device list. The checks ask devices for information and never change a setting. The only thing it reads in an answer is when to report next.
 - **Reports are encrypted.** It refuses `http://`, except to the same computer, and it does not follow redirects. A console in the local network has its own certificate, and the agent accepts only the one whose fingerprint was confirmed.
-- **The key is protected on the PC.** Only administrators and the system can open the settings file. On Windows the key in it is also encrypted for that PC, so a copy of the file is of no use elsewhere. An administrator of that PC can still get at the key.
+- **The key is protected on the PC.** Only administrators and the system can open the settings file. On Windows the key and the SNMP community in it are also encrypted for that PC, so a copy of the file is of no use elsewhere. An administrator of that PC can still get at the key.
 - **A key can only send reports.** It cannot read anything from the console. Someone who steals it could send false reports for that one branch, so switch a key off when a PC is lost. One key for each PC, or for a small group, keeps that simple.
 - The service runs as the Windows system account, which Windows requires for reading disk health.
 

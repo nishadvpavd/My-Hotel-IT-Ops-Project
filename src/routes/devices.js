@@ -2,11 +2,12 @@ import { Router } from 'express';
 import { pool, asTenant } from '../db.js';
 import { config } from '../config.js';
 import { hashToken } from '../secrets.js';
-import { tenant, readers, editors, audit, openBranch } from '../auth.js';
-import { insertAsset } from '../assets.js';
-import { deviceAlerts } from '../alerts.js';
-import { NEW_SOFTWARE, newSoftware, readSoftware, storeSoftware } from '../software.js';
-import { DEVICE_STATUS, currentAlerts, rulesByBranch } from '../current-alerts.js';
+import { tenant, readers, editors, managers, audit, openBranch } from '../auth.js';
+import { insertAsset, RETIRED } from '../assets.js';
+import { deviceAlerts, PRINTER_ERRORS } from '../alerts.js';
+import { currentAlerts, DEVICES, DEVICE_FIELDS, DEVICE_STATUS, rulesByBranch, withNetwork } from '../current-alerts.js';
+import { newSoftware, readSoftware, storeSoftware } from '../software.js';
+import { networkDevices, readSeen, storeSeen } from '../network-devices.js';
 import * as v from '../validate.js';
 
 const KINDS = { computer: 'Desktop', laptop: 'Laptop', server: 'Server', printer: 'Printer', switch: 'Network - Switch', firewall: 'Network - Firewall',
@@ -18,18 +19,34 @@ export const devices = Router();
 devices.get('/devices', readers, async (req, res) => {
   const branchId = req.query.branchId ? v.uuid(req.query.branchId, 'Branch') : null;
   const [rows, rulesOf] = await tenant(req, async db => [(await db.query(`
-    SELECT d.id, d.branch_id AS "branchId", b.name AS "branchName", d.uid, d.source, d.kind, d.hostname, host(d.ip) AS ip, d.mac, d.serial, d.manufacturer,
-      d.model, d.os, d.inventory, d.readings, ${DEVICE_STATUS} AS status, d.first_seen_at AS "firstSeenAt", d.last_report_at AS "lastReportAt",
-      d.last_reachable_at AS "lastReachableAt", ${NEW_SOFTWARE} AS "newSoftware",
-      d.asset_id AS "assetId", a.name AS "assetName", a.asset_tag AS "assetTag"
-    FROM devices d JOIN branches b ON b.id = d.branch_id LEFT JOIN assets a ON a.id = d.asset_id
-    WHERE b.active AND ($1::uuid IS NULL OR d.branch_id = $1)
+    SELECT ${DEVICE_FIELDS}, d.hostname, host(d.ip) AS ip, d.mac, d.serial, d.manufacturer, d.model, d.os, d.first_seen_at AS "firstSeenAt",
+      d.asset_id AS "assetId", s.name AS "assetName", s.asset_tag AS "assetTag"
+    FROM ${DEVICES} LEFT JOIN assets s ON s.id = d.asset_id
+    WHERE $1::uuid IS NULL OR d.branch_id = $1
     ORDER BY (${DEVICE_STATUS}) IN ('online', 'off'), b.name, lower(coalesce(d.hostname, d.uid)) LIMIT 2000`, [branchId])).rows, await rulesByBranch(db)]);
-  res.json(rows.map(d => ({ ...d, alerts: deviceAlerts(d, rulesOf(d.branchId)) })));
+  res.json(rows.map(withNetwork).map(({ unreachableMinutes, ...d }) => ({ ...d, alerts: deviceAlerts({ ...d, unreachableMinutes }, rulesOf(d.branchId)) })));
 });
 
 /** Everything that is wrong now, the worst first. */
 devices.get('/alerts', readers, async (req, res) => { res.json(await tenant(req, currentAlerts)); });
+
+/** The assets of a branch that a collector can check: everything in service that has an address. The browser makes a file of it. */
+devices.get('/device-list', managers, async (req, res) => {
+  const { rows } = await tenant(req, db => db.query(`SELECT id, name, category, type, host(ip) AS ip FROM assets
+    WHERE branch_id = $1 AND family(ip) = 4 AND type IN ('Hardware', 'Virtual') AND NOT status = ANY($2) ORDER BY ip, name`, [v.uuid(req.query.branchId, 'Branch'), [...RETIRED, 'In Stock', 'In Repair', 'Spare']]));
+  const kinds = new Map(Object.entries(KINDS).map(([kind, category]) => [category.toLowerCase(), kind]));
+  res.json(rows.map(a => ({ id: a.id, name: a.name, type: kinds.get(a.category.toLowerCase()) ?? (a.type === 'Virtual' ? 'server' : 'other'), ip: a.ip })));
+});
+
+/** For a device that is gone. One that is still reported on comes back with the next report. */
+devices.delete('/devices/:id', managers, async (req, res) => {
+  await tenant(req, async db => {
+    const { rows: [d] } = await db.query('DELETE FROM devices WHERE id = $1 RETURNING branch_id, coalesce(hostname, uid) AS name, uid', [v.uuid(req.params.id)]);
+    if (!d) throw v.notFound('The device');
+    await audit(db, req, 'Monitored device removed', d.name, { branchId: d.branch_id, uid: d.uid });
+  });
+  res.json({ ok: true });
+});
 
 /** The programs and services of one computer. */
 devices.get('/devices/:id/software', readers, async (req, res) => {
@@ -83,6 +100,26 @@ devices.post('/software/withdraw', editors, async (req, res) => {
     return { withdrawn };
   }));
 });
+
+/* ---------- devices found on the network ---------- */
+devices.get('/network-devices', readers, async (req, res) => {
+  const branchId = req.query.branchId ? v.uuid(req.query.branchId, 'Branch') : null;
+  res.json(await tenant(req, db => networkDevices(db, branchId)));
+});
+/** Approves devices for their hotel, or says that they are not known after all. */
+const judge = approve => async (req, res) => {
+  const { ids } = req.body;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 1000) throw v.bad('Choose 1 to 1000 devices.');
+  res.json(await tenant(req, async db => {
+    const { rows } = await db.query(`UPDATE network_devices SET baseline = false, approved_by = $2, approved_at = CASE WHEN $3 THEN now() END
+      WHERE id = ANY($1) AND (baseline OR approved_at IS NOT NULL) <> $3 RETURNING branch_id, mac, host(ip) AS ip, name`, [ids.map(id => v.uuid(id)), approve ? req.user.display_name : null, approve]);
+    for (const branchId of new Set(rows.map(r => r.branch_id))) await openBranch(db, branchId);
+    for (const r of rows) await audit(db, req, approve ? 'Network device approved' : 'Network device marked as unknown', r.name || r.ip, { branchId: r.branch_id, mac: r.mac, ip: r.ip });
+    return { changed: rows.length };
+  }));
+};
+devices.post('/network-devices/approve', editors, judge(true));
+devices.post('/network-devices/withdraw', editors, judge(false));
 
 /** Makes an asset record from what a monitored device reported. */
 devices.post('/devices/:id/asset', editors, async (req, res) => {
@@ -158,6 +195,12 @@ function readReadings(raw) {
   if (r.uptimeSeconds !== undefined) out.uptimeSeconds = v.number(r.uptimeSeconds, 'uptimeSeconds');
   if (r.system !== undefined) out.system = readSystem(r.system);
   if (r.latencyMs !== undefined) out.latencyMs = v.number(r.latencyMs, 'latencyMs');
+  if (r.lossPercent !== undefined) out.lossPercent = percent(r.lossPercent, 'lossPercent');
+  if (r.dropsLastHour !== undefined) out.dropsLastHour = v.number(r.dropsLastHour, 'dropsLastHour', { whole: true });
+  if (r.printerErrors !== undefined) {
+    if (!Array.isArray(r.printerErrors) || r.printerErrors.length > 20) throw v.bad('readings.printerErrors must be a list.');
+    out.printerErrors = r.printerErrors.map(e => v.oneOf(e, Object.keys(PRINTER_ERRORS), 'A printer error'));
+  }
   return out;
 }
 
@@ -178,14 +221,15 @@ function readDevice(d, i, source) {
 export async function receiveReport(req, res) {
   const { source, devices: sent } = req.body;
   v.oneOf(source, ['agent', 'collector'], 'source');
-  if (!Array.isArray(sent) || !sent.length || sent.length > 500) throw v.bad('devices must be a list of 1 to 500 devices.');
+  const seen = source === 'collector' ? readSeen(req.body.seen) : null;
+  if (!Array.isArray(sent) || (!sent.length && !seen) || sent.length > 500) throw v.bad('devices must be a list of 1 to 500 devices.');
   const rows = [...new Map(sent.map((d, i) => readDevice(d, i, source)).map(d => [d.uid, d])).values()];   // the last entry wins if a uid is repeated
   const { org_id, branch_id } = req.agent;
   await asTenant({ orgId: org_id, branchIds: [branch_id] }, async db => {
     // Details that a report leaves out keep their last known value, for example while a device is unreachable.
     await db.query(`
-        INSERT INTO devices AS d (org_id, branch_id, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, last_reachable_at)
-        SELECT $1, $2, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, CASE WHEN reachable THEN now() END
+        INSERT INTO devices AS d (org_id, branch_id, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, last_reachable_at, unreachable_since)
+        SELECT $1, $2, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, CASE WHEN reachable THEN now() END, CASE WHEN NOT reachable THEN now() END
         FROM jsonb_populate_recordset(null::devices, $3) ORDER BY uid
         ON CONFLICT (branch_id, uid) DO UPDATE SET source = excluded.source,
           kind = CASE WHEN excluded.kind = 'other' THEN d.kind ELSE excluded.kind END,
@@ -193,10 +237,14 @@ export async function receiveReport(req, res) {
           serial = coalesce(excluded.serial, d.serial), manufacturer = coalesce(excluded.manufacturer, d.manufacturer),
           model = coalesce(excluded.model, d.model), os = coalesce(excluded.os, d.os),
           inventory = d.inventory || excluded.inventory, readings = d.readings || excluded.readings,
-          reachable = excluded.reachable, last_report_at = now(), last_reachable_at = coalesce(excluded.last_reachable_at, d.last_reachable_at)`,
+          reachable = excluded.reachable, unreachable_since = CASE WHEN NOT excluded.reachable THEN coalesce(d.unreachable_since, now()) END, last_report_at = now(), last_reachable_at = coalesce(excluded.last_reachable_at, d.last_reachable_at)`,
         [org_id, branch_id, JSON.stringify(rows.map(({ lists, ...d }) => d))]);
+    if (seen) await storeSeen(db, org_id, branch_id, seen);
     for (const d of rows) for (const [kind, list] of Object.entries(d.lists)) if (list) await storeSoftware(db, org_id, branch_id, d.uid, kind, list);
-    // Match new devices to asset records by serial number, only where exactly one asset has it.
+    // A device list made by the console names the asset. Row-level security keeps this inside the branch.
+    await db.query(`UPDATE devices d SET asset_id = a.id FROM assets a
+      WHERE d.branch_id = $1 AND a.branch_id = $1 AND d.asset_id IS NULL AND d.uid = 'asset:' || a.id AND d.uid = ANY($2)`, [branch_id, rows.map(r => r.uid)]);
+    // Match other new devices to asset records by serial number, only where exactly one asset has it.
     await db.query(`UPDATE devices d SET asset_id = m.id
       FROM (SELECT lower(serial) AS s, (array_agg(id))[1] AS id FROM assets WHERE branch_id = $1 AND serial <> '' GROUP BY 1 HAVING count(*) = 1) m
       WHERE d.branch_id = $1 AND d.asset_id IS NULL AND lower(d.serial) = m.s AND d.uid = ANY($2)`, [branch_id, rows.map(r => r.uid)]);

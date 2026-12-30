@@ -37,11 +37,12 @@ function readRecipients(raw) {
 function readRules(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw v.bad('The rules must be an object.');
   const standard = hotelRules(), changed = {};
-  for (const [id, { label, limits }] of Object.entries(RULES)) {
+  for (const [id, { label, limits, wait }] of Object.entries(RULES)) {
     const r = raw[id];
     if (r === undefined) continue;
     if (!r || typeof r !== 'object') throw v.bad(`${label}: the rule is not valid.`);
     const chosen = { level: v.oneOf(r.level ?? 'standard', LEVELS, `${label}: level`), email: r.email !== false };
+    if (wait !== undefined) chosen.wait = r.wait === undefined ? wait : v.number(r.wait, `${label}: minutes to wait`, { max: 1440 }) ?? 0;
     if (limits) {
       // An empty limit means never. One that is left out stays standard.
       for (const at of ['warn', 'crit']) chosen[at] = r[at] === undefined ? limits[at] : v.number(r[at], `${label}: limit`, { max: 1000 });
@@ -57,8 +58,8 @@ function readRules(raw) {
 
 const NAMES = { standard: 'standard', crit: 'always high', warn: 'always warning', off: 'off' };
 function describe(id, rules) {
-  const { level, email, warn, crit } = rules[id];
-  return [NAMES[level], warn != null && `warning at ${warn}`, crit != null && `high at ${crit}`, email ? 'emailed' : 'not emailed'].filter(Boolean).join(', ');
+  const { level, email, warn, crit, wait } = rules[id];
+  return [NAMES[level], warn != null && `warning at ${warn}`, crit != null && `high at ${crit}`, wait > 0 && `after ${wait} minutes`, email ? 'emailed' : 'not emailed'].filter(Boolean).join(', ');
 }
 
 alertSettings.put('/alert-settings/:branchId', managers, async (req, res) => {

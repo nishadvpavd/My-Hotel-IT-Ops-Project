@@ -28,22 +28,23 @@ export async function alertSettings(page) {
 }
 
 function edit(b, catalogue) {
-  const limit = (id, at, label, l) => html`<label class="limit"><span>${label}</span><input type="number" name="${id}.${at}" value="${b.rules[id][at]}" min="0" max="1000" step="any" aria-label="${catalogue[id].label}: ${label}, ${l.unit}"></label>`;
+  const limit = (id, at, label, l) => html`<label class="limit"><span>${label}</span><input type="number" name="${id}.${at}" value="${b.rules[id][at]}" min="0" max="${at === 'wait' ? 1440 : 1000}" step="any" aria-label="${catalogue[id].label}: ${label}, ${l.unit}"></label>`;
   const form = dialog({
     title: `Alerts of ${b.branchName}`,
     body: html`<div class="stack"><div class="stack tight">
         <label class="check"><input type="checkbox" name="emailOn"${b.emailOn && html` checked`}> Send high alerts by email</label>
         <label class="field"><span>Email addresses</span><textarea name="recipients" rows="3" placeholder="it.manager@example.com">${b.recipients.join('\n')}</textarea><small>One on each line, up to 10. Test them with "Send test" after saving.</small></label></div>
       <div><h3>Alert rules</h3><p class="sub">Only high alerts are emailed. Leave a limit empty to never reach that level.</p></div>
-      <div class="rules">${Object.entries(catalogue).map(([id, { label, normally, limits: l }]) => { const r = b.rules[id]; return html`<div class="rule" data-rule="${id}">
+      <div class="rules">${Object.entries(catalogue).map(([id, { label, normally, limits: l, wait }]) => { const r = b.rules[id]; return html`<div class="rule" data-rule="${id}">
         <div class="what"><b>${label}</b><div class="sub">${l ? `Limits in ${l.unit}, alert when ${l.bad}` : `Standard: ${normally}`}</div></div>
         <select name="${id}.level" aria-label="${label}: level">${options(LEVELS, r.level)}</select>
         ${l && html`<div class="limits">${limit(id, 'warn', 'Warning', l)}${limit(id, 'crit', 'High', l)}</div>`}
+        ${wait !== undefined && html`<div class="limits">${limit(id, 'wait', 'Wait, minutes', { unit: 'minutes' })}</div>`}
         <label class="check"><input type="checkbox" name="${id}.email"${r.email && html` checked`}> Email</label></div>`; })}</div>
       <button type="button" class="link" id="reset">Set all rules back to standard</button></div>`,
     send: f => api('PUT', '/alert-settings/' + b.branchId, {
       emailOn: f.emailOn === 'on', recipients: f.recipients.split(/[\s,;]+/).filter(Boolean),
-      rules: Object.fromEntries(Object.entries(catalogue).map(([id, { limits }]) => [id, { level: f[id + '.level'], email: f[id + '.email'] === 'on', ...(limits && { warn: f[id + '.warn'], crit: f[id + '.crit'] }) }]))
+      rules: Object.fromEntries(Object.entries(catalogue).map(([id, { limits, wait }]) => [id, { level: f[id + '.level'], email: f[id + '.email'] === 'on', ...(limits && { warn: f[id + '.warn'], crit: f[id + '.crit'] }), ...(wait !== undefined && { wait: f[id + '.wait'] }) }]))
     }),
     done: () => { toast('Alert settings saved'); return route(); }
   });
@@ -57,9 +58,10 @@ function edit(b, catalogue) {
   };
   form.addEventListener('change', draw); draw();
   $('#reset', form).addEventListener('click', () => {
-    for (const [id, { limits }] of Object.entries(catalogue)) {
+    for (const [id, { limits, wait }] of Object.entries(catalogue)) {
       form.elements[id + '.level'].value = 'standard'; form.elements[id + '.email'].checked = true;
       if (limits) for (const at of ['warn', 'crit']) form.elements[`${id}.${at}`].value = limits[at] ?? '';
+      if (wait !== undefined) form.elements[id + '.wait'].value = wait;
     }
     form.dispatchEvent(new Event('input')); draw();
   });

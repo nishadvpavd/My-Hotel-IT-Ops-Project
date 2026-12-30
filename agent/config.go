@@ -17,6 +17,7 @@ type config struct {
 	Fingerprint string `json:"fingerprint,omitempty"` // of a console with its own certificate
 	Kind        string `json:"kind,omitempty"`        // set only when the automatic guess is wrong
 	UID         string `json:"uid,omitempty"`         // used only when the hardware has no usable id
+	Community   string `json:"community,omitempty"`   // for reading printers and switches over SNMP, locked like the key
 }
 
 var kinds = []string{"computer", "laptop", "server", "pos"}
@@ -53,22 +54,36 @@ func loadConfig(path string) (config, error) {
 	if c.Key, err = unlockKey(c.Key); err != nil {
 		return config{}, fmt.Errorf("cannot decrypt the key. Install the agent again: %w", err)
 	}
+	if c.Community != "" {
+		if c.Community, err = unlockKey(c.Community); err != nil {
+			return config{}, fmt.Errorf("cannot decrypt the SNMP community. Install the agent again: %w", err)
+		}
+	}
 	checked, err := newConfig(c.Server, c.Key, c.Kind, c.Fingerprint)
-	checked.UID = c.UID
+	checked.UID, checked.Community = c.UID, c.Community
 	return checked, err
 }
 
-// saveConfig locks the file down before the key goes into it.
 func saveConfig(path string, c config) error {
 	locked, err := lockKey(c.Key)
 	if err != nil {
 		return fmt.Errorf("cannot encrypt the key: %w", err)
 	}
 	c.Key = locked
+	if c.Community != "" {
+		if c.Community, err = lockKey(c.Community); err != nil {
+			return fmt.Errorf("cannot encrypt the SNMP community: %w", err)
+		}
+	}
 	raw, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
+	return writeProtected(path, raw)
+}
+
+// writeProtected locks the file down before anything goes into it.
+func writeProtected(path string, raw []byte) error {
 	tmp := path + ".new"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -77,7 +92,7 @@ func saveConfig(path string, c config) error {
 	defer os.Remove(tmp)
 	if err := adminsOnly(tmp); err != nil {
 		f.Close()
-		return fmt.Errorf("cannot protect the settings file: %w", err)
+		return fmt.Errorf("cannot protect the file: %w", err)
 	}
 	if _, err = f.Write(raw); err == nil {
 		err = f.Sync()

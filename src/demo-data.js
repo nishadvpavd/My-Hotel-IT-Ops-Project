@@ -28,7 +28,7 @@ function records(n) {
       { id: 'demo-21', type: 'Licence', name: 'Office licences', category: 'Software License', vendor: 'Example Software', seats: '25', seatsUsed: '22', status: 'Active', warrantyEnd: day(45) }
     ],
     devices: [
-      ['firewall', 1, 'firewall', ip(99, 1), true, {}], ['switch', 2, 'core-switch', ip(99, 2), true, {}],
+      ['firewall', 1, 'firewall', ip(99, 1), true, {}], ['switch', 2, 'core-switch', ip(99, 2), true, n === 3 ? { latencyMs: 41, lossPercent: 35, dropsLastHour: 1 } : { latencyMs: 0.6, lossPercent: 0, dropsLastHour: 0 }],
       ['server', 3, 'FILE-SRV', ip(10, 10), true, { disks: [{ name: 'C:', totalBytes: 5e11, freeBytes: n === 1 ? 3e10 : 2.2e11 }, { name: 'D:', totalBytes: 2e12, freeBytes: 9e11 }], memory: { totalBytes: 34e9, usedBytes: n === 2 ? 32e9 : 15e9 } }],
       ['computer', 4, 'FRONTDESK-1', ip(20, 21), true, { disks: [{ name: 'C:', totalBytes: 25e10, freeBytes: 12e10 }], memory: { totalBytes: 17e9, usedBytes: 9e9 } }],
       ['printer', 6, 'lobby-printer', ip(20, 40), n !== 3, { supplies: [{ name: 'Black toner', percent: n === 1 ? 7 : 64 }] }],
@@ -64,12 +64,18 @@ export async function fillDemo() {
           VALUES ($1, $2, $3, 'collector', $4, $5, $6, $7, $8, now() - interval '3 hours', (SELECT id FROM assets WHERE branch_id = $2 AND legacy_id = $9))`,
           [orgId, branchId, 'demo:' + hostname, kind, hostname, ip, reachable, readings, 'demo-' + asset]);
       }
+      await db.query(`INSERT INTO watched_networks (org_id, branch_id, cidr, name, found, first_seen_at) VALUES ($1, $2, $3, 'Front desk', 3, now() - interval '20 days')`, [orgId, branchId, `10.${n}.20.0/24`]);
+      await db.query(`INSERT INTO network_devices (org_id, branch_id, mac, ip, name, baseline, first_seen_at)
+        SELECT $1, $2, mac, ip, name, baseline, now() - CASE WHEN baseline THEN interval '20 days' ELSE interval '2 hours' END FROM jsonb_to_recordset($3) AS x(mac text, ip inet, name text, baseline boolean)`,
+        [orgId, branchId, JSON.stringify([['21', 'frontdesk-1', true], ['40', 'lobby-printer', true], ['187', '', n !== 2]].map(([host, name, baseline], i) => ({ mac: `00:00:5E:00:53:${n}${i}`, ip: `10.${n}.20.${host}`, name, baseline })))]);
     });
   }
 }
 
 /** No agent runs in the test copy, so the sample devices are kept up to date here. One is left silent to show how that looks. */
-export const keepDemoDevicesOnline = () => pool.query(`UPDATE devices SET
+export const keepDemoDevicesOnline = () => pool.query(`WITH n AS (UPDATE network_devices SET last_seen_at = now() WHERE mac LIKE '00:00:5E:00:53:%' RETURNING branch_id),
+  w AS (UPDATE watched_networks SET last_report_at = now() WHERE branch_id IN (SELECT branch_id FROM n) AND cidr <<= '10.0.0.0/13' AND name = 'Front desk')
+  UPDATE devices SET
     last_report_at = CASE WHEN uid = 'demo:ap-floor-3' THEN now() - interval '2 hours' ELSE now() END,
     last_reachable_at = CASE WHEN uid = 'demo:ap-floor-3' THEN now() - interval '2 hours' WHEN reachable THEN now() ELSE last_reachable_at END
   WHERE uid LIKE 'demo:%'`);
