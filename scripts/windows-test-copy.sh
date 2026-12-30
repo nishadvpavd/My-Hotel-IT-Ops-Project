@@ -11,7 +11,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 copy="$work/IT-Ops-Console-Test"
 mkdir -p "$copy/app" "$copy/node"
 cp -r "$root/src" "$root/public" "$root/package.json" "$root/package-lock.json" "$copy/app/"
-rm "$copy/app/src/worker.js"
+rm -f "$copy/app/src/worker.js"                 # only for Cloudflare
 version() { node -p "require('$root/node_modules/$1/package.json').version"; }
 (cd "$copy/app" && npm pkg delete devDependencies && npm install --silent --ignore-scripts --no-audit --no-fund \
   "@electric-sql/pglite@$(version @electric-sql/pglite)" "@electric-sql/pglite-socket@$(version @electric-sql/pglite-socket)")
