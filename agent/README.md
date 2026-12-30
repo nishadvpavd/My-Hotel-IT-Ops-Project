@@ -38,6 +38,18 @@ A PC in the list that has its own agent stays one device in the console and give
 
 One computer can check 1000 devices. Only IPv4 addresses can be checked.
 
+## Watch for unknown devices
+
+The same computer can watch networks and report every device in them, so the console can show one that nobody approved.
+
+- When you download the device list, choose the networks to watch. They come from the VLAN map. Or add a line to the list with the type `network` and an address such as `10.1.10.0/24`, from /16 to /30.
+- **Leave guest networks out**, also as a part of a larger network. Every guest's phone there would be unknown.
+- Every 15 minutes the agent pings each address and then reads which MAC address answered for it. For the network that the computer itself is in, that is enough. A router does not pass MAC addresses on, so for other networks the switch or firewall that routes between them must be in the device list, with SNMP on.
+- Everything found in the first day counts as known. Look through that list once.
+- `itops-agent check list.csv` shows how many devices it finds in each network.
+
+A device is told by its MAC address. Someone who copies the address of a known device is not noticed, so this does not replace network access control (802.1X) on the switches. Phones that make up a new address for a network show as new again. An intrusion detection system may notice the pings, so tell whoever runs it.
+
 ## Install without questions
 
 As administrator:
@@ -70,7 +82,7 @@ A key in a script can be read by everyone who can read the script. Do not put on
 - Installed programs with version and maker, and Windows services with their file. They are sent when they change, and once a day.
 - That the computer is being switched off or going to sleep, so the console can tell this from a lost connection
 
-A computer with a device list also sends, for each device in it, the name, type and address from the list, whether and how fast it answers, and what it says about itself over SNMP.
+A computer with a device list also sends, for each device in it, the name, type and address from the list, whether and how fast it answers, and what it says about itself over SNMP. If it watches networks, it also sends the MAC address, IP address and name of every device it finds there.
 
 Apart from the readings, which go with every report, these are read every 15 minutes, and missing updates every 6 hours.
 

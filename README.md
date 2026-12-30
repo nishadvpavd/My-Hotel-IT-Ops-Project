@@ -10,6 +10,7 @@ One online console for hotel chains with several branches and for standalone hot
 - **Monitored devices** and an [API for agents and collectors](docs/agent-api.md). The [agent](agent/README.md) runs on PCs and servers. On one computer in each branch it also checks the connection of printers, switches, access points, phones, cameras and other devices, and reads printer toner.
 - **Alerts** on the overview for full, hot, worn or failing disks, high memory and processor use, lost and unstable connections, low toner, printer errors, antivirus, firewall, missing updates, stopped services, unexpected restarts and hardware errors.
 - **New software.** Programs and services that appear on a computer are shown until someone approves them for the hotel.
+- **Unknown devices.** The same computer can watch the hotel's own networks. A device that appears there is shown until someone approves it. Guest networks are left out.
 - **Alert settings for each hotel:** which alerts are on, their limits and level, and who gets [high alerts by email](docs/alert-emails.md).
 - **Audit log** of every change.
 

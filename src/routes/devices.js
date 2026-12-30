@@ -7,6 +7,7 @@ import { insertAsset, RETIRED } from '../assets.js';
 import { deviceAlerts, PRINTER_ERRORS } from '../alerts.js';
 import { currentAlerts, DEVICES, DEVICE_FIELDS, DEVICE_STATUS, rulesByBranch, withNetwork } from '../current-alerts.js';
 import { newSoftware, readSoftware, storeSoftware } from '../software.js';
+import { networkDevices, readSeen, storeSeen } from '../network-devices.js';
 import * as v from '../validate.js';
 
 const KINDS = { computer: 'Desktop', laptop: 'Laptop', server: 'Server', printer: 'Printer', switch: 'Network - Switch', firewall: 'Network - Firewall',
@@ -99,6 +100,26 @@ devices.post('/software/withdraw', editors, async (req, res) => {
     return { withdrawn };
   }));
 });
+
+/* ---------- devices found on the network ---------- */
+devices.get('/network-devices', readers, async (req, res) => {
+  const branchId = req.query.branchId ? v.uuid(req.query.branchId, 'Branch') : null;
+  res.json(await tenant(req, db => networkDevices(db, branchId)));
+});
+/** Approves devices for their hotel, or says that they are not known after all. */
+const judge = approve => async (req, res) => {
+  const { ids } = req.body;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 1000) throw v.bad('Choose 1 to 1000 devices.');
+  res.json(await tenant(req, async db => {
+    const { rows } = await db.query(`UPDATE network_devices SET baseline = false, approved_by = $2, approved_at = CASE WHEN $3 THEN now() END
+      WHERE id = ANY($1) AND (baseline OR approved_at IS NOT NULL) <> $3 RETURNING branch_id, mac, host(ip) AS ip, name`, [ids.map(id => v.uuid(id)), approve ? req.user.display_name : null, approve]);
+    for (const branchId of new Set(rows.map(r => r.branch_id))) await openBranch(db, branchId);
+    for (const r of rows) await audit(db, req, approve ? 'Network device approved' : 'Network device marked as unknown', r.name || r.ip, { branchId: r.branch_id, mac: r.mac, ip: r.ip });
+    return { changed: rows.length };
+  }));
+};
+devices.post('/network-devices/approve', editors, judge(true));
+devices.post('/network-devices/withdraw', editors, judge(false));
 
 /** Makes an asset record from what a monitored device reported. */
 devices.post('/devices/:id/asset', editors, async (req, res) => {
@@ -200,7 +221,8 @@ function readDevice(d, i, source) {
 export async function receiveReport(req, res) {
   const { source, devices: sent } = req.body;
   v.oneOf(source, ['agent', 'collector'], 'source');
-  if (!Array.isArray(sent) || !sent.length || sent.length > 500) throw v.bad('devices must be a list of 1 to 500 devices.');
+  const seen = source === 'collector' ? readSeen(req.body.seen) : null;
+  if (!Array.isArray(sent) || (!sent.length && !seen) || sent.length > 500) throw v.bad('devices must be a list of 1 to 500 devices.');
   const rows = [...new Map(sent.map((d, i) => readDevice(d, i, source)).map(d => [d.uid, d])).values()];   // the last entry wins if a uid is repeated
   const { org_id, branch_id } = req.agent;
   await asTenant({ orgId: org_id, branchIds: [branch_id] }, async db => {
@@ -217,6 +239,7 @@ export async function receiveReport(req, res) {
           inventory = d.inventory || excluded.inventory, readings = d.readings || excluded.readings,
           reachable = excluded.reachable, unreachable_since = CASE WHEN NOT excluded.reachable THEN coalesce(d.unreachable_since, now()) END, last_report_at = now(), last_reachable_at = coalesce(excluded.last_reachable_at, d.last_reachable_at)`,
         [org_id, branch_id, JSON.stringify(rows.map(({ lists, ...d }) => d))]);
+    if (seen) await storeSeen(db, org_id, branch_id, seen);
     for (const d of rows) for (const [kind, list] of Object.entries(d.lists)) if (list) await storeSoftware(db, org_id, branch_id, d.uid, kind, list);
     // A device list made by the console names the asset. Row-level security keeps this inside the branch.
     await db.query(`UPDATE devices d SET asset_id = a.id FROM assets a

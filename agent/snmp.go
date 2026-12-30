@@ -53,19 +53,28 @@ type walker func(oid string) ([]entry, error)
 
 var errEnough = errors.New("enough")
 
-func readSNMP(ctx context.Context, ip netip.Addr, port uint16, community, kind string) (details, error) {
+func readSNMP(ctx context.Context, ip netip.Addr, port uint16, community, kind string) (d details, err error) {
+	err = withSNMP(ctx, ip, port, community, 64, func(walk walker) (err error) {
+		d, err = describeSNMP(walk, kind)
+		return
+	})
+	return
+}
+
+// withSNMP calls use with a way to read tables of at most limit entries, for each version until one works.
+func withSNMP(ctx context.Context, ip netip.Addr, port uint16, community string, limit int, use func(walker) error) error {
 	var last error
 	for _, v := range []gosnmp.SnmpVersion{gosnmp.Version2c, gosnmp.Version1} { // old printers know only version 1
 		g := &gosnmp.GoSNMP{Context: ctx, Target: ip.String(), Port: port, Community: community, Version: v,
 			Timeout: 2 * time.Second, Retries: 1, MaxOids: gosnmp.MaxOids, MaxRepetitions: 20}
 		if last = g.Connect(); last != nil {
-			return details{}, last
+			return last
 		}
 		walk := func(oid string) ([]entry, error) {
 			var out []entry
 			add := func(p gosnmp.SnmpPDU) error {
 				out = append(out, entry{strings.TrimPrefix(strings.TrimPrefix(p.Name, "."), oid+"."), p.Value})
-				if len(out) == 64 {
+				if len(out) == limit {
 					return errEnough
 				}
 				return nil
@@ -81,14 +90,13 @@ func readSNMP(ctx context.Context, ip netip.Addr, port uint16, community, kind s
 			}
 			return out, err
 		}
-		var d details
-		d, last = describeSNMP(walk, kind)
+		last = use(walk)
 		g.Conn.Close()
 		if last == nil || ctx.Err() != nil {
-			return d, last
+			return last
 		}
 	}
-	return details{}, last
+	return last
 }
 
 // parent is the column above a single value, because a walk needs one.

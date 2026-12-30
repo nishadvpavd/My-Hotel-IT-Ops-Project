@@ -18,6 +18,7 @@ export const RULES = {
   'collector-lost': { label: 'The PC that checks other devices stopped', normally: 'high' },
   toner: { label: 'Printer toner or other supply low', normally: 'by the limits', limits: { warn: 10, crit: null, bad: 'below', unit: '% left' } },
   'printer-error': { label: 'Printer needs attention, such as a paper jam', normally: 'warning' },
+  'unknown-device': { label: 'Unknown device on the network that nobody approved', normally: 'warning' },
   'server-silent': { label: 'Server lost contact', normally: 'high' },
   'computer-silent': { label: 'PC or other device lost contact', normally: 'warning' },
   'server-off': { label: 'Server shut down or asleep', normally: 'warning' },

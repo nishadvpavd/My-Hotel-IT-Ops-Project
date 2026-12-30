@@ -64,12 +64,18 @@ export async function fillDemo() {
           VALUES ($1, $2, $3, 'collector', $4, $5, $6, $7, $8, now() - interval '3 hours', (SELECT id FROM assets WHERE branch_id = $2 AND legacy_id = $9))`,
           [orgId, branchId, 'demo:' + hostname, kind, hostname, ip, reachable, readings, 'demo-' + asset]);
       }
+      await db.query(`INSERT INTO watched_networks (org_id, branch_id, cidr, name, found, first_seen_at) VALUES ($1, $2, $3, 'Front desk', 3, now() - interval '20 days')`, [orgId, branchId, `10.${n}.20.0/24`]);
+      await db.query(`INSERT INTO network_devices (org_id, branch_id, mac, ip, name, baseline, first_seen_at)
+        SELECT $1, $2, mac, ip, name, baseline, now() - CASE WHEN baseline THEN interval '20 days' ELSE interval '2 hours' END FROM jsonb_to_recordset($3) AS x(mac text, ip inet, name text, baseline boolean)`,
+        [orgId, branchId, JSON.stringify([['21', 'frontdesk-1', true], ['40', 'lobby-printer', true], ['187', '', n !== 2]].map(([host, name, baseline], i) => ({ mac: `00:00:5E:00:53:${n}${i}`, ip: `10.${n}.20.${host}`, name, baseline })))]);
     });
   }
 }
 
 /** No agent runs in the test copy, so the sample devices are kept up to date here. One is left silent to show how that looks. */
-export const keepDemoDevicesOnline = () => pool.query(`UPDATE devices SET
+export const keepDemoDevicesOnline = () => pool.query(`WITH n AS (UPDATE network_devices SET last_seen_at = now() WHERE mac LIKE '00:00:5E:00:53:%' RETURNING branch_id),
+  w AS (UPDATE watched_networks SET last_report_at = now() WHERE branch_id IN (SELECT branch_id FROM n) AND cidr <<= '10.0.0.0/13' AND name = 'Front desk')
+  UPDATE devices SET
     last_report_at = CASE WHEN uid = 'demo:ap-floor-3' THEN now() - interval '2 hours' ELSE now() END,
     last_reachable_at = CASE WHEN uid = 'demo:ap-floor-3' THEN now() - interval '2 hours' WHEN reachable THEN now() ELSE last_reachable_at END
   WHERE uid LIKE 'demo:%'`);

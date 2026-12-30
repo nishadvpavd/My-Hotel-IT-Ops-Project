@@ -24,6 +24,7 @@ import (
 type report struct {
 	Source  string   `json:"source"`
 	Devices []device `json:"devices"`
+	Seen    *seen    `json:"seen,omitempty"` // only from a collector that watches networks
 }
 
 type device struct {
@@ -172,12 +173,12 @@ func unknownCertificate(server string) string {
 
 // send delivers a report on this computer.
 func send(ctx context.Context, cfg config, d device) (time.Duration, error) {
-	return sendReport(ctx, cfg, "agent", []device{d})
+	return sendReport(ctx, cfg, report{Source: "agent", Devices: []device{d}})
 }
 
 // sendReport delivers one report and returns how long the console wants to wait for the next one.
-func sendReport(ctx context.Context, cfg config, source string, devices []device) (time.Duration, error) {
-	body, err := json.Marshal(report{Source: source, Devices: devices})
+func sendReport(ctx context.Context, cfg config, r report) (time.Duration, error) {
+	body, err := json.Marshal(r)
 	if err != nil {
 		return 0, err
 	}
@@ -211,7 +212,7 @@ func sendReport(ctx context.Context, cfg config, source string, devices []device
 		return 0, errKey
 	case res.StatusCode != http.StatusOK:
 		return 0, fmt.Errorf("the console answered %s %s", res.Status, a.Error)
-	case jsonErr != nil || a.Accepted != len(devices):
+	case jsonErr != nil || a.Accepted != len(r.Devices):
 		return 0, fmt.Errorf("%s does not answer like the IT operations console", cfg.Server)
 	}
 	return clampInterval(a.NextReportSeconds), nil

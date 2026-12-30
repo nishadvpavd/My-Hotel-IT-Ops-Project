@@ -84,7 +84,7 @@ func command(name string, args []string) error {
 		if err != nil {
 			return fmt.Errorf("cannot use the device list: %w", err)
 		}
-		fmt.Printf("Checking %d devices. This can take a minute.\n", len(list))
+		fmt.Println("Checking the devices. This can take a minute.")
 		checkNow(os.Stdout, list, community)
 		return nil
 	case "devices":
@@ -170,7 +170,7 @@ func useList(path string) error {
 	if err := saveList(raw); err != nil {
 		return err
 	}
-	fmt.Printf("This computer checks %d devices. They appear in the console within a few minutes.\n", len(list))
+	fmt.Printf("This computer checks %s. They appear in the console within a few minutes.\n", countList(list))
 	return nil
 }
 
@@ -275,7 +275,7 @@ func askAndInstall() {
 		if found, _, err := readList(path); err != nil {
 			fmt.Printf("%s cannot be used, so this PC will not check other devices: %v\n\n", path, err)
 		} else {
-			fmt.Printf("Found a list of %d devices: %s\n", len(found), path)
+			fmt.Printf("Found a list of %s: %s\n", countList(found), path)
 			if strings.EqualFold(ask("Type yes if this PC should check them. It should be a PC that is always on: "), "yes") {
 				list = path
 				community = ask("SNMP read community of your printers and switches (press Enter for the usual one, public): ")

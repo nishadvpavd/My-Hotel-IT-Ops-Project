@@ -18,6 +18,8 @@ import (
 // The list of devices that this computer checks for the others that cannot run an agent.
 // It is a table with the columns id, name, type, ip and port. The console makes one from its asset
 // records, and it can be edited in Excel. id and port may be left out.
+// A line with the type "network" and an address such as 10.1.10.0/24 is a network to watch for unknown
+// devices. Nothing is watched that is not in the list, so guest networks stay out of it.
 
 const (
 	listName    = "devices.csv"
@@ -30,7 +32,8 @@ var targetKinds = []string{"computer", "laptop", "server", "printer", "switch", 
 type target struct {
 	UID, Name, Kind string
 	IP              netip.Addr
-	Port            int // an extra TCP port to try when the device does not answer a ping
+	Port            int          // an extra TCP port to try when the device does not answer a ping
+	Net             netip.Prefix // only for a network
 }
 
 func listPath() string { return filepath.Join(configDir(), listName) }
@@ -70,7 +73,7 @@ func parseList(raw []byte) ([]target, error) {
 	}
 	var out []target
 	var wrong []error
-	seen := map[string]int{}
+	seen, networks := map[string]int{}, 0
 	for i, row := range rows[1:] {
 		get := func(name string) string {
 			if at, ok := column[name]; ok && at < len(row) {
@@ -97,8 +100,24 @@ func parseList(raw []byte) ([]target, error) {
 			bad("the id is too long")
 			continue
 		}
+		if t.Kind == "network" {
+			if t.Net, err = netip.ParsePrefix(get("ip")); err != nil || !t.Net.Addr().Is4() || t.Net.Bits() < 16 || t.Net.Bits() > 30 {
+				bad("%q is not a network from /16 to /30, such as 10.1.10.0/24", get("ip"))
+				continue
+			}
+			t.Net = t.Net.Masked()
+			t.UID = "network:" + t.Net.String()
+			if first, again := seen[t.UID]; again {
+				bad("the same network as line %d", first)
+				continue
+			}
+			seen[t.UID] = line
+			networks++
+			out = append(out, t)
+			continue
+		}
 		if !slices.Contains(targetKinds, t.Kind) {
-			bad("%q is not a type. Use one of: %s", t.Kind, strings.Join(targetKinds, ", "))
+			bad("%q is not a type. Use one of: %s", t.Kind, strings.Join(append(targetKinds, "network"), ", "))
 			continue
 		}
 		if t.IP, err = netip.ParseAddr(get("ip")); err != nil || !t.IP.Is4() || t.IP.IsUnspecified() || t.IP.IsMulticast() || t.IP == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
@@ -129,10 +148,24 @@ func parseList(raw []byte) ([]target, error) {
 	if len(out) == 0 {
 		return nil, errors.New("the device list has no devices")
 	}
-	if len(out) > maxTargets {
-		return nil, fmt.Errorf("the device list has %d devices. One computer can check %d, so split the list over more computers", len(out), maxTargets)
+	if n := len(out) - networks; n > maxTargets || networks > 64 {
+		return nil, fmt.Errorf("the device list has %d devices and %d networks. One computer can check %d and 64, so split the list over more computers", n, networks, maxTargets)
 	}
 	return out, nil
+}
+
+func countList(list []target) string {
+	networks := 0
+	for _, t := range list {
+		if t.Kind == "network" {
+			networks++
+		}
+	}
+	s := fmt.Sprintf("%d devices", len(list)-networks)
+	if networks > 0 {
+		s += fmt.Sprintf(" and %d networks", networks)
+	}
+	return s
 }
 
 func readList(path string) ([]target, []byte, error) {

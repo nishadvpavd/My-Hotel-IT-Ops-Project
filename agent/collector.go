@@ -111,6 +111,7 @@ type collector struct {
 	lastRound time.Time
 	due       time.Time // of the next report with every device
 	failures  int
+	networks  *networkWatch
 	reading   chan struct{} // not nil while SNMP is being read
 	found     sync.Map      // uid -> details, from the SNMP readers
 }
@@ -120,7 +121,7 @@ func newCollector(cfg config, uid string) *collector {
 	if community == "" {
 		community = defaultCommunity
 	}
-	return &collector{cfg: cfg, uid: uid, file: watchedList{path: listPath()}, probe: probe,
+	return &collector{cfg: cfg, uid: uid, file: watchedList{path: listPath()}, probe: probe, networks: newNetworkWatch(community),
 		details: func(ctx context.Context, t target) (details, error) {
 			return readSNMP(ctx, t.IP, 161, community, t.Kind)
 		},
@@ -136,12 +137,18 @@ func (c *collector) run(ctx context.Context) {
 			log.Printf("The device list could not be used: %v", err)
 		}
 		if changed {
-			log.Printf("Checking %d devices from the device list.", len(list))
+			log.Printf("Checking %s from the device list.", countList(list))
 			c.use(list)
 		}
 		if len(c.devices) > 0 {
 			c.step(ctx)
 		}
+		c.networks.step(ctx, func(s seen) error {
+			limit, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			_, err := sendReport(limit, c.cfg, report{Source: "collector", Devices: []device{}, Seen: &s})
+			return err
+		})
 		select {
 		case <-ctx.Done():
 			return
@@ -157,7 +164,11 @@ func (c *collector) use(list []target) {
 		old[w.UID] = w
 	}
 	c.devices = nil
+	c.networks.use(list)
 	for _, t := range list {
+		if t.Kind == "network" {
+			continue
+		}
 		w := &watched{target: t}
 		if o := old[t.UID]; o != nil && o.IP == t.IP {
 			w, w.target = o, t
@@ -294,7 +305,7 @@ func (c *collector) report(ctx context.Context) {
 			list[i] = w.device(c.uid)
 		}
 		limit, cancel := context.WithTimeout(ctx, 30*time.Second)
-		wait, err := sendReport(limit, c.cfg, "collector", list)
+		wait, err := sendReport(limit, c.cfg, report{Source: "collector", Devices: list})
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -382,4 +393,12 @@ func checkNow(out io.Writer, list []target, community string) {
 	}
 	t.Flush()
 	fmt.Fprintf(out, "%d of %d devices answer.\n", up, len(c.devices))
+	if len(c.networks.networks) > 0 {
+		for _, n := range c.networks.look(ctx, c.networks.networks, c.networks.routers).Networks {
+			fmt.Fprintf(out, "Network %s, %s: %d devices found.\n", n.Name, n.CIDR, n.Found)
+			if n.Found == 0 {
+				fmt.Fprintln(out, "  This computer is not in that network, and no switch or firewall in the list told it over SNMP which devices are there.")
+			}
+		}
+	}
 }

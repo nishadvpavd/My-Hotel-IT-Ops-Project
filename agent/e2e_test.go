@@ -20,6 +20,23 @@ import (
 // Run it only on a machine that may be changed: go test -tags e2e -run E2E . (as administrator or root)
 const serviceTitle = "Hotel IT Operations agent"
 
+// ownNetwork is the /24 around the router of this machine, as far as the neighbour table knows it.
+func ownNetwork(t *testing.T) string {
+	list, err := neighbours()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("neighbours: %v", list)
+	for _, n := range list {
+		if realMAC(n.MAC) && n.IP.IsPrivate() {
+			p, _ := n.IP.Prefix(24)
+			return p.String()
+		}
+	}
+	t.Fatal("this machine has no neighbour, so the test cannot run here")
+	return ""
+}
+
 func TestE2EInstall(t *testing.T) {
 	name := "itops-agent"
 	if runtime.GOOS == "windows" {
@@ -30,6 +47,7 @@ func TestE2EInstall(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 	got, checked := make(chan device, 100), make(chan report, 100)
+	looked := make(chan seen, 100)
 	refuse := false
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if refuse {
@@ -38,7 +56,9 @@ func TestE2EInstall(t *testing.T) {
 		}
 		var in report
 		json.NewDecoder(r.Body).Decode(&in)
-		if in.Source == "collector" {
+		if in.Seen != nil {
+			looked <- *in.Seen
+		} else if in.Source == "collector" {
 			checked <- in
 		} else {
 			got <- in.Devices[0]
@@ -62,7 +82,7 @@ func TestE2EInstall(t *testing.T) {
 	refuse = false
 
 	list := filepath.Join(t.TempDir(), "itops-devices.csv")
-	os.WriteFile(list, []byte("name,type,ip\nThis computer,computer,127.0.0.1\nNobody,camera,192.0.2.1\n"), 0o600)
+	os.WriteFile(list, []byte("name,type,ip\nThis computer,computer,127.0.0.1\nNobody,camera,192.0.2.1\nOwn network,network,"+ownNetwork(t)+"\n"), 0o600)
 	if out, err := run("check", list); err != nil || !strings.Contains(out, "This computer") {
 		t.Error("check", err)
 	}
@@ -115,6 +135,16 @@ func TestE2EInstall(t *testing.T) {
 			}
 		case <-time.After(time.Minute):
 			t.Fatal("no report on the device list")
+		}
+		select {
+		case s := <-looked: // at least the router is there
+			raw, _ := json.Marshal(s)
+			t.Logf("the service saw %s", raw)
+			if len(s.Networks) != 1 || s.Networks[0].Found == 0 || s.Networks[0].Found != len(s.Devices) {
+				t.Error("nothing was found in the network of this computer")
+			}
+		case <-time.After(3 * time.Minute):
+			t.Fatal("no report on the network")
 		}
 	}
 

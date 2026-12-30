@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"os"
 	"syscall"
 	"time"
 )
@@ -49,4 +50,9 @@ func checksum(b []byte) uint16 {
 		sum = sum>>16 + sum&0xffff
 	}
 	return ^uint16(sum)
+}
+
+func neighbours() ([]neighbour, error) {
+	raw, err := os.ReadFile("/proc/net/arp")
+	return parseARP(string(raw)), err
 }

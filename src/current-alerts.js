@@ -1,5 +1,6 @@
 import { config } from './config.js';
-import { allAlerts, hotelRules } from './alerts.js';
+import { allAlerts, hotelRules, worstFirst } from './alerts.js';
+import { unknownDeviceAlerts } from './network-devices.js';
 import { NEW_SOFTWARE } from './software.js';
 
 /** online: heard from and reachable. unreachable: a collector could not reach it. silent: nothing has reported on it lately. off: the same, but its agent said that it was being switched off. */
@@ -42,5 +43,5 @@ export async function currentAlerts(db) {
   const rulesOf = await rulesByBranch(db);
   const { rows } = await db.query(`
     SELECT ${DEVICE_FIELDS}, coalesce(d.hostname, d.uid) AS name FROM ${DEVICES} ORDER BY b.name, lower(coalesce(d.hostname, d.uid))`);
-  return allAlerts(rows.map(withNetwork), rulesOf);
+  return [...allAlerts(rows.map(withNetwork), rulesOf), ...await unknownDeviceAlerts(db, rulesOf)].sort(worstFirst);
 }

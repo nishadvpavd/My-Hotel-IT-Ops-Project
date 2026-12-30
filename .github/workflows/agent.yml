@@ -23,7 +23,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: agent/go.mod, cache-dependency-path: agent/go.sum }
       - run: go vet -tags e2e .
-      - run: go test -v .
+      - if: runner.os == 'Windows'
+        run: go test -v .
+      # As root, like the service: Linux lets nobody else send pings this way.
+      - if: runner.os == 'Linux'
+        run: go test -v -exec sudo .
       # Installs the real service on this throw-away machine, waits for its report and removes it.
       - run: go test -c -tags e2e -o e2e.test.exe .
       - if: runner.os == 'Windows'
