@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -199,9 +200,15 @@ func parseSystemState(raw []byte) (systemState, error) {
 }
 
 func parseUpdates(raw []byte) (updateState, error) {
-	var in struct{ Missing, OldestDays, CheckDays *int }
+	var in struct {
+		updateState
+		Error string
+	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return updateState{}, fmt.Errorf("unexpected answer: %w", err)
 	}
-	return updateState(in), nil
+	if in.Error != "" {
+		return in.updateState, errors.New(shorten(in.Error, 300))
+	}
+	return in.updateState, nil
 }

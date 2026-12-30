@@ -78,3 +78,4 @@ ul.plain{margin:6px 0 0;padding-left:18px} .stack{display:flex;flex-direction:co
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 [hidden]{display:none!important}
+.pill.long{white-space:normal;border-radius:10px;max-width:340px;overflow-wrap:anywhere;margin-top:3px}
