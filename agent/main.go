@@ -29,7 +29,8 @@ const usage = `Monitoring agent of the Hotel IT Operations Console, version %s
   itops-agent uninstall
   itops-agent status      show the settings and send a report now
   itops-agent show        print what would be sent, and send nothing
-  itops-agent check [list.csv]    try the devices in the list now, and send nothing
+  itops-agent check [--snmp-community ...] [list.csv]
+                          try the devices in the list now, and send nothing
   itops-agent devices list.csv    check the devices in this list from now on
   itops-agent devices off         stop checking other devices
 
@@ -73,8 +74,11 @@ func command(name string, args []string) error {
 		if cfg, err := loadConfig(configPath()); err == nil {
 			community = cfg.Community
 		}
-		if len(args) > 0 {
-			path = args[0]
+		f := flag.NewFlagSet("check", flag.ExitOnError)
+		f.StringVar(&community, "snmp-community", community, "read community of printers and switches")
+		f.Parse(args)
+		if f.NArg() > 0 {
+			path = f.Arg(0)
 		}
 		list, _, err := readList(path)
 		if err != nil {

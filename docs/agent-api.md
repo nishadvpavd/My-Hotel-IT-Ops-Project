@@ -1,6 +1,6 @@
 # Agent API, version 1
 
-This is the contract for the monitoring agent (runs on a PC or server and reports on itself) and the network collector (runs in a branch and reports on printers, switches, access points, phones and anything else it can reach). The agent is in [`agent/`](../agent/README.md). The collector is not built yet.
+This is the contract for the monitoring agent (runs on a PC or server and reports on itself) and the network collector (runs in a branch and reports on printers, switches, access points, phones and anything else it can reach). Both are in [`agent/`](../agent/README.md): the collector is an agent with a device list.
 
 ## Keys
 
@@ -15,7 +15,7 @@ A manager creates a key on the **Agent keys** page. Each key belongs to one bran
   "source": "collector",
   "devices": [
     {
-      "uid": "serial:PRN-77",
+      "uid": "asset:0b9f2f0e-6d7b-4c43-9a55-1c1d6d0c7a11",
       "kind": "printer",
       "hostname": "lobby-printer",
       "ip": "10.10.20.40",
@@ -24,7 +24,8 @@ A manager creates a key on the **Agent keys** page. Each key belongs to one bran
       "manufacturer": "Example",
       "model": "P-100",
       "reachable": true,
-      "readings": { "supplies": [{ "name": "Black toner", "percent": 8 }] }
+      "inventory": { "collector": "serial:ABC1234" },
+      "readings": { "supplies": [{ "name": "Black toner", "percent": 8 }], "latencyMs": 2.5, "lossPercent": 0, "dropsLastHour": 0 }
     }
   ]
 }
@@ -36,7 +37,7 @@ The answer is `{ "accepted": 1, "nextReportSeconds": 300 }`. Send the next repor
 | --- | --- |
 | `source` | `agent` or `collector` |
 | `devices` | 1 to 500 devices |
-| `uid` | Required. An id that stays the same for this device in this branch, up to 200 characters. Use the serial number or MAC address where possible, not the IP address. |
+| `uid` | Required. An id that stays the same for this device in this branch, up to 200 characters. Never the IP address. An agent uses `serial:…`, so a collector must use something else, or it would overwrite the agent's record: `asset:` with the id of the asset record, or `check:` with a name. |
 | `kind` | `computer`, `laptop`, `server`, `printer`, `switch`, `firewall`, `access-point`, `phone`, `ups`, `camera`, `tv`, `pos` or `other` |
 | `hostname`, `ip`, `mac`, `serial`, `manufacturer`, `model`, `os` | Details, all optional |
 | `reachable` | `false` when a collector tried and could not reach the device. The default is `true`. |
@@ -44,13 +45,17 @@ The answer is `{ "accepted": 1, "nextReportSeconds": 300 }`. Send the next repor
 | `readings.disks` | List of `{ name, totalBytes, freeBytes, health }` |
 | `readings.memory` | `{ totalBytes, usedBytes }` |
 | `readings.supplies` | List of `{ name, percent }`, where `percent` is what is left. Leave `percent` out when the printer does not say. |
+| `readings.printerErrors` | What a printer says is wrong: `noPaper`, `lowToner`, `noToner`, `doorOpen`, `jammed`, `offline`, `serviceRequested`, `inputTrayMissing`, `outputTrayMissing`, `markerSupplyMissing` or `outputFull`. Send an empty list when nothing is wrong. |
+| `readings.lossPercent`, `readings.dropsLastHour` | Share of recent checks without an answer, and how often the connection was lost in the last hour |
+| `inventory.collector` | The `uid` of the agent on the computer that did the check. It lets the console show one alert when that computer stops. |
 | `readings.cpuPercent`, `readings.uptimeSeconds`, `readings.latencyMs` | Numbers |
 
 Fields that are left out keep their last known value, so an unreachable device can be sent as just `uid` and `reachable: false`.
 
 ## What the server does with it
 
-- **Status.** `online`; `unreachable` when the last report said so; `silent` when nothing has reported on the device for 15 minutes; `off` in place of `silent` when the last report had `inventory.powerState` set to `shutdown` or `sleep`. The agent sends that as its last words and `running` in every other report. A collector should send every device it knows in every report, including the unreachable ones.
-- **Asset match.** A device is matched to an asset when exactly one asset in the branch has the same serial number. Otherwise someone can use **Add to assets**.
-- **Alerts.** Worked out from the latest report each time someone looks (`src/alerts.js`): less than 10% free on a disk (critical below 5%), a disk that reports bad health, memory 90% used (critical from 95%), a device that cannot be reached, and a computer that lost contact (critical for a server). `health` is one of `Healthy`, `Warning`, `Unhealthy`, `Failure predicted` or `Unknown`.
-- **Not built yet.** Alerts for toner, messages by email or phone, the history of readings and connection drops, and updating the matched asset record.
+- **Status.** `online`; `unreachable` when the last report said so; `silent` when nothing has reported on the device for 15 minutes; `off` in place of `silent` when the last report had `inventory.powerState` set to `shutdown` or `sleep`. The agent sends that as its last words and `running` in every other report. A collector should send every device it knows in every report, including the unreachable ones. It can send single devices in between when their connection changes.
+- **One computer, one device.** When a collector also checks a computer that has an agent, the console shows only the agent's record. They are matched by asset, serial number, MAC address or, for computers, IP address in the same branch. The collector then only adds whether the computer still answers on the network.
+- **Asset match.** A device with the uid `asset:<id>` belongs to that asset. Any other device is matched to an asset when exactly one asset in the branch has the same serial number. Otherwise someone can use **Add to assets**.
+- **Alerts.** Worked out from the latest report each time someone looks (`src/alerts.js`): less than 10% free on a disk (critical below 5%), a disk that reports bad health, memory 90% used (critical from 95%), a device that cannot be reached, a computer that lost contact (critical for a server), less than 10% toner, printer errors, and an unstable connection (3 drops in an hour, or 20% of checks lost). The rules are in `RULES`, and each hotel can have its own. One cause gives one alert: a branch without internet, or a collector that stopped, is not one alert for each device. `health` is one of `Healthy`, `Warning`, `Unhealthy`, `Failure predicted` or `Unknown`.
+- **Not built yet.** Messages by phone, the history of readings and connection drops, and updating the matched asset record.
