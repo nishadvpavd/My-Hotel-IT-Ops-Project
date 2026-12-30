@@ -48,3 +48,10 @@ jobs:
             & 'C:\Test copy\IT-Ops-Console-Test\Start.cmd' --check
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
+          $prints = foreach ($run in 1..2) {
+            $out = & 'C:\Test copy\IT-Ops-Console-Test\Start for agents on this network.cmd' --check
+            if ($LASTEXITCODE -ne 0) { $out; exit 1 }
+            $out | Select-String 'CHECK agent address' | ForEach-Object { $_.Line }
+          }
+          $prints
+          if ($prints.Count -ne 2 -or $prints[0] -ne $prints[1]) { 'The certificate changed after a restart'; exit 1 }
