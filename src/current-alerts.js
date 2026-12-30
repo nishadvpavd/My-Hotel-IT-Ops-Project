@@ -1,5 +1,5 @@
 import { config } from './config.js';
-import { allAlerts } from './alerts.js';
+import { allAlerts, hotelRules } from './alerts.js';
 
 /** online: heard from and reachable. unreachable: a collector could not reach it. silent: nothing has reported on it lately. off: the same, but its agent said that it was being switched off. */
 export const DEVICE_STATUS = `CASE WHEN d.last_report_at < now() - interval '${config.silentAfterSeconds} seconds'
@@ -29,9 +29,17 @@ export function withNetwork({ seenUp, seenUpAt, seenReadings, ...d }) {
   return { ...d, onNetwork: seenUp, readings: { ...d.readings, ...(seenUp ? { latencyMs, lossPercent, dropsLastHour } : {}) } };
 }
 
-/** Everything that is wrong now in the branches that db may see, the worst first. */
+/** The alert rules of every branch this transaction can see, as a function of the branch id. */
+export async function rulesByBranch(db) {
+  const { rows } = await db.query('SELECT branch_id, rules FROM alert_settings');
+  const known = new Map(rows.map(r => [r.branch_id, hotelRules(r.rules)])), standard = hotelRules();
+  return branchId => known.get(branchId) ?? standard;
+}
+
+/** Everything that is wrong now in the branches this transaction can see, the worst first. The overview and the emails both use this. */
 export async function currentAlerts(db) {
+  const rulesOf = await rulesByBranch(db);
   const { rows } = await db.query(`
     SELECT ${DEVICE_FIELDS}, coalesce(d.hostname, d.uid) AS name FROM ${DEVICES} ORDER BY b.name, lower(coalesce(d.hostname, d.uid))`);
-  return allAlerts(rows.map(withNetwork));
+  return allAlerts(rows.map(withNetwork), rulesOf);
 }

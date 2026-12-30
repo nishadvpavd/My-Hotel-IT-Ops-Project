@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allAlerts, deviceAlerts, LIMITS } from '../src/alerts.js';
+import { allAlerts, deviceAlerts, hotelRules } from '../src/alerts.js';
 
 const disk = (free, health, name = 'C:') => ({ name, totalBytes: 1000, freeBytes: free, health });
 const see = d => deviceAlerts({ kind: 'computer', status: 'online', readings: {}, inventory: {}, ...d }).map(a => `${a.level} ${a.code}`);
@@ -31,7 +31,7 @@ test('printers and connections of checked devices', () => {
   const net = d => see({ kind: 'printer', source: 'collector', ...d });
   const toner = (...percents) => ({ supplies: percents.map((percent, i) => ({ name: 'Toner ' + i, percent })) });
   assert.deepEqual(net({ readings: toner(11, null) }), []);
-  assert.deepEqual(net({ readings: toner(10, 3, 0) }), ['warn supply', 'warn supply', 'warn supply']);
+  assert.deepEqual(net({ readings: toner(10, 3, 0) }), ['warn supply', 'warn supply']);
   assert.deepEqual(net({ readings: { ...toner(null), printerErrors: ['lowToner', 'jammed'] } }), ['warn printer', 'warn printer']);
   assert.deepEqual(net({ readings: { ...toner(5), printerErrors: ['lowToner'] } }), ['warn supply']);
   assert.deepEqual(net({ readings: { lossPercent: 19, dropsLastHour: 2 } }), []);
@@ -47,12 +47,13 @@ test('printers and connections of checked devices', () => {
 test('each hotel can have its own limits, and a problem keeps its key', () => {
   const d = { kind: 'printer', source: 'collector', status: 'online', lastReachableAt: 'x', readings: { supplies: [{ name: 'Black', percent: 15 }] } };
   assert.deepEqual(deviceAlerts(d), []);
-  assert.deepEqual(deviceAlerts(d, { ...LIMITS, supplyWarn: 20 }).map(a => a.key), ['supply:Black']);
+  assert.deepEqual(deviceAlerts(d, hotelRules({ toner: { warn: 20 } })).map(a => a.key), ['supply:Black']);
   const down = { ...d, readings: {}, status: 'unreachable', unreachableMinutes: 4 };
   assert.equal(deviceAlerts(down).length, 1);
-  assert.equal(deviceAlerts(down, { ...LIMITS, offlineMinutes: 5 }).length, 0);
+  assert.equal(deviceAlerts(down, hotelRules({ unreachable: { wait: 5 } })).length, 0);
+  assert.deepEqual(deviceAlerts(down, hotelRules({ unreachable: { level: 'off' } })), []);
   const rows = ['A', 'B'].map(b => ({ ...d, id: b, uid: b, branchId: b, name: b }));
-  assert.deepEqual(allAlerts(rows, b => b === 'B' ? { ...LIMITS, supplyWarn: 20 } : LIMITS).map(a => a.name), ['B']);
+  assert.deepEqual(allAlerts(rows, b => hotelRules(b === 'B' && { toner: { warn: 20 } })).map(a => a.name), ['B']);
 });
 
 test('one cause gives one alert', () => {

@@ -5,7 +5,7 @@ import { hashToken } from '../secrets.js';
 import { tenant, readers, editors, managers, audit, openBranch } from '../auth.js';
 import { insertAsset, RETIRED } from '../assets.js';
 import { deviceAlerts, PRINTER_ERRORS } from '../alerts.js';
-import { currentAlerts, DEVICES, DEVICE_FIELDS, DEVICE_STATUS, withNetwork } from '../current-alerts.js';
+import { currentAlerts, DEVICES, DEVICE_FIELDS, DEVICE_STATUS, rulesByBranch, withNetwork } from '../current-alerts.js';
 import * as v from '../validate.js';
 
 const KINDS = { computer: 'Desktop', laptop: 'Laptop', server: 'Server', printer: 'Printer', switch: 'Network - Switch', firewall: 'Network - Firewall',
@@ -16,13 +16,13 @@ export const devices = Router();
 
 devices.get('/devices', readers, async (req, res) => {
   const branchId = req.query.branchId ? v.uuid(req.query.branchId, 'Branch') : null;
-  const rows = await tenant(req, async db => (await db.query(`
+  const [rows, rulesOf] = await tenant(req, async db => [(await db.query(`
     SELECT ${DEVICE_FIELDS}, d.hostname, host(d.ip) AS ip, d.mac, d.serial, d.manufacturer, d.model, d.os, d.first_seen_at AS "firstSeenAt",
       d.asset_id AS "assetId", s.name AS "assetName", s.asset_tag AS "assetTag"
     FROM ${DEVICES} LEFT JOIN assets s ON s.id = d.asset_id
     WHERE $1::uuid IS NULL OR d.branch_id = $1
-    ORDER BY (${DEVICE_STATUS}) IN ('online', 'off'), b.name, lower(coalesce(d.hostname, d.uid)) LIMIT 2000`, [branchId])).rows);
-  res.json(rows.map(withNetwork).map(({ unreachableMinutes, ...d }) => ({ ...d, alerts: deviceAlerts({ ...d, unreachableMinutes }) })));
+    ORDER BY (${DEVICE_STATUS}) IN ('online', 'off'), b.name, lower(coalesce(d.hostname, d.uid)) LIMIT 2000`, [branchId])).rows, await rulesByBranch(db)]);
+  res.json(rows.map(withNetwork).map(({ unreachableMinutes, ...d }) => ({ ...d, alerts: deviceAlerts({ ...d, unreachableMinutes }, rulesOf(d.branchId)) })));
 });
 
 /** Everything that is wrong now, the worst first. */
