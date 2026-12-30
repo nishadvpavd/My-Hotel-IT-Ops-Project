@@ -1,0 +1,135 @@
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { call, makeOrg, pool, setup, teardown } from './helpers.js';
+import { createAgentApp } from '../src/app.js';
+
+let org, A, B;
+before(async () => { await setup(); org = await makeOrg('REC', 'chain', ['A', 'B']); [A, B] = org.branches; });
+after(teardown);
+const get = async (path, id) => { const r = (await org.admin('GET', path)).body; return (r.rows || r).find(x => x.id === id); };
+
+test('assets are checked, searched, and protected from being overwritten', async () => {
+  const make = body => org.admin('POST', '/assets', { branchId: A, name: 'Front desk PC', ...body });
+  assert.equal((await make({ ip: '10.1.1.999' })).status, 400);
+  assert.equal((await make({ purchaseDate: '2026-02-31' })).status, 400);
+  assert.equal((await make({ name: ' ' })).status, 400);
+  const { body: { id } } = await make({ assetTag: 'IT_1', ip: '10.10.20.21', cost: '145.500', ramGb: '16', qty: '' });
+  assert.match((await make({ assetTag: 'it_1' })).body.error, /already used/);
+  assert.equal((await org.admin('POST', '/assets', { branchId: B, name: 'Other hotel', assetTag: 'IT_1' })).status, 201);
+  const a = await get('/assets?q=20.21', id);
+  assert.deepEqual([a.ip, a.cost, a.ramGb, a.qty, a.recordVersion], ['10.10.20.21', 145.5, '16', 1, 1]);
+  assert.equal((await org.admin('GET', '/assets?q=100%25')).body.total, 0);
+  assert.equal((await org.admin('PATCH', '/assets/' + id, { status: 'Retired', recordVersion: 1 })).status, 200);
+  assert.equal((await org.admin('PATCH', '/assets/' + id, { name: 'Late change', recordVersion: 1 })).status, 409);
+  assert.equal(await get('/assets', id), undefined);
+  assert.equal((await get('/assets?status=all', id)).ramGb, '16');
+  assert.deepEqual((await org.admin('GET', '/audit')).body[0].detail.changes, { status: ['Active', 'Retired'] });
+});
+
+test('VLANs warn about overlaps per branch and match assets by address', async () => {
+  const make = body => org.admin('POST', '/vlans', { branchId: A, vid: 20, name: 'PMS', subnet: '10.10.20.5/24', ...body });
+  const { body: { id } } = await make();
+  assert.equal((await get('/vlans', id)).subnet, '10.10.20.0/24');
+  const clash = await make({ vid: 21, subnet: '10.10.0.0/16' });
+  assert.deepEqual([clash.status, clash.body.code], [409, 'confirm']);
+  assert.equal((await make({ vid: 21, subnet: '10.10.0.0/16', confirmed: true })).status, 201);
+  assert.equal((await make({ branchId: B })).status, 201);
+  assert.deepEqual((await get('/vlans', id)).overlaps, [21]);
+  assert.equal((await make({ vid: 5000 })).status, 400);
+  const pc = (await org.admin('POST', '/assets', { branchId: A, name: 'PMS PC', ip: '10.10.20.30' })).body.id;
+  assert.equal((await get('/assets', pc)).vlan.vid, 20);
+});
+
+const backup = () => ({ schemaVersion: 4,
+  assets: [
+    { id: 'id-1', name: 'Firewall', type: 'Hardware', category: 'Network - Firewall', ip: '10.9.9.1', serial: 'FW1', specs: [{ k: 'Ports', v: '16' }], amcId: 'amc-1', warrantyEnd: '2027-01-31', qty: '' },
+    { id: 'id-2', name: 'Office', type: 'Licence', licenseKey: 'SECRET-KEY-1', seats: '25' },
+    { id: 'id-3', name: 'Old\u0000 phone', type: 'Hardware', ip: 'see list', purchaseDate: '31/12/2020' },
+    { name: 'No id' }],
+  vlans: [{ id: 'v-1', vid: '99', name: 'Management', subnet: '10.9.9.0/24' }, { id: 'v-2', vid: 'x', name: 'Bad' }],
+  cases: [{ id: 'CASE-1001' }], settings: {} });
+
+test('importing console data is previewed, repeatable and leaves licence keys out', async () => {
+  const send = body => org.admin('POST', '/import/console', { branchId: B, data: backup(), ...body });
+  const count = async () => (await pool.query("SELECT count(*)::int AS n FROM assets WHERE legacy_id LIKE 'id-%'")).rows[0].n;
+  const seen = (await send({})).body;
+  assert.deepEqual(seen.assets, { added: 3, updated: 0, unchanged: 0, skipped: 1 });
+  assert.equal(seen.licenceKeysLeftOut, 1);
+  assert.deepEqual(seen.notImported, [{ label: 'support cases', count: 1 }]);
+  assert.equal(await count(), 0);
+  assert.deepEqual((await send({ preview: false })).body.vlans, { added: 1, updated: 0, unchanged: 0, skipped: 1 });
+  assert.equal(await count(), 3);
+  assert.deepEqual((await send({ preview: false })).body.assets, { added: 0, updated: 0, unchanged: 3, skipped: 1 });
+  assert.equal(await count(), 3);
+  const { rows } = await pool.query("SELECT * FROM assets WHERE legacy_id LIKE 'id-%' ORDER BY legacy_id");
+  assert.equal(rows[0].details.amcId, 'amc-1');
+  assert.deepEqual(rows[0].details.specs, [{ k: 'Ports', v: '16' }]);
+  assert.match(rows[2].notes, /ip in the old console: see list\npurchaseDate in the old console: 31\/12\/2020/);
+  assert.ok(!JSON.stringify(rows).includes('SECRET-KEY-1'));
+
+  // Online edits stay unless the person asks to overwrite them.
+  await pool.query("UPDATE assets SET name = 'Edited online' WHERE legacy_id = 'id-1'");
+  await send({ preview: false });
+  assert.equal((await pool.query("SELECT name FROM assets WHERE legacy_id = 'id-1'")).rows[0].name, 'Edited online');
+  assert.equal((await send({ preview: false, updateExisting: true })).body.assets.updated, 3);
+  assert.equal((await pool.query("SELECT name FROM assets WHERE legacy_id = 'id-1'")).rows[0].name, 'Firewall');
+
+  assert.match((await send({ data: { secured: true, format: 'hotelit-secure', keys: [], payload: { ct: 'x' } } })).body.error, /encrypted/);
+  assert.equal((await send({ data: { hello: 1 } })).status, 400);
+});
+
+test('agents report devices for their own branch only', async () => {
+  const { body: { key } } = await org.admin('POST', '/agent-keys', { branchId: A, name: 'Collector' });
+  const report = (devices, k = key, source = 'collector') => call('POST', '/agent/v1/report', { source, devices }, { headers: { Authorization: 'Bearer ' + k, 'X-ITOps': '' } });
+  const asset = (await org.admin('POST', '/assets', { branchId: A, name: 'Lobby printer', serial: 'PRN-77' })).body.id;
+  const printer = { uid: 'prn-77', kind: 'printer', hostname: 'lobby-printer', ip: '10.10.20.40', mac: '00-11-22-aa-bb-cc', serial: 'prn-77', readings: { supplies: [{ name: 'Black toner', percent: 8 }] } };
+  assert.deepEqual((await report([printer, { uid: 'pc-1', kind: 'computer', hostname: 'pc-1', serial: 'Default string', readings: { disks: [{ name: 'C:', totalBytes: 100, freeBytes: 7 }] } }])).body, { accepted: 2, nextReportSeconds: 300 });
+  const list = async () => (await org.admin('GET', '/devices')).body;
+  const one = async uid => (await list()).find(d => d.uid === uid);
+  assert.deepEqual([(await one('prn-77')).assetId, (await one('prn-77')).mac, (await one('prn-77')).status], [asset, '00:11:22:AA:BB:CC', 'online']);
+  assert.equal((await one('pc-1')).serial, null);
+
+  assert.equal((await report([{ uid: 'twice', hostname: 'a' }, { uid: 'twice', hostname: 'b' }])).body.accepted, 2);
+  assert.equal((await one('twice')).hostname, 'b');
+  await pool.query("DELETE FROM devices WHERE uid = 'twice'");
+
+  // A lost connection keeps the last known details.
+  const lastSeen = (await one('prn-77')).lastReachableAt;
+  await report([{ uid: 'prn-77', reachable: false }]);
+  const lost = await one('prn-77');
+  assert.deepEqual([lost.status, lost.kind, lost.ip, lost.readings.supplies[0].percent, lost.lastReachableAt], ['unreachable', 'printer', '10.10.20.40', 8, lastSeen]);
+  await pool.query("UPDATE devices SET last_report_at = now() - interval '1 hour' WHERE uid = 'pc-1'");
+  assert.equal((await one('pc-1')).status, 'silent');
+  assert.deepEqual((await org.admin('GET', '/overview')).body.map(b => [b.name, b.devices, b.unreachable, b.silent]), [['A', 2, 1, 1], ['B', 0, 0, 0]]);
+
+  const pc = await one('pc-1');
+  assert.equal((await org.admin('POST', `/devices/${pc.id}/asset`, {})).status, 201);
+  assert.equal((await one('pc-1')).assetName, 'pc-1');
+  assert.equal((await org.admin('POST', `/devices/${pc.id}/asset`, {})).status, 400);
+
+  // The same uid in another branch is another device.
+  const other = (await org.admin('POST', '/agent-keys', { branchId: B, name: 'B agent' })).body.key;
+  await report([{ uid: 'prn-77', kind: 'printer', hostname: 'other' }], other);
+  assert.equal((await list()).filter(d => d.uid === 'prn-77').length, 2);
+  assert.equal((await one('prn-77')).branchId !== undefined, true);
+
+  // The local network address of the test copy takes reports and nothing else.
+  const door = createAgentApp().listen(0, '127.0.0.1');
+  await new Promise(r => door.once('listening', r));
+  const at = `http://127.0.0.1:${door.address().port}`;
+  const knock = (path, method, auth) => fetch(at + path, { method, headers: { Authorization: auth || '', 'Content-Type': 'application/json', Cookie: org.admin.cookie, 'X-ITOps': '1' },
+    body: method === 'POST' ? JSON.stringify({ source: 'agent', devices: [{ uid: 'lan-pc', kind: 'computer' }] }) : undefined }).then(r => r.status);
+  assert.equal(await knock('/api/agent/v1/report', 'POST', 'Bearer ' + key), 200);
+  assert.equal(await knock('/api/agent/v1/report', 'POST'), 401);
+  for (const path of ['/', '/api/me', '/api/assets', '/api/agent-keys']) assert.equal(await knock(path, 'GET'), 404, path);
+  assert.equal(await knock('/api/login', 'POST'), 404);
+  door.closeAllConnections(); door.close();
+  assert.equal((await one('lan-pc')).branchId, A);
+
+  for (const wrong of [[{ kind: 'printer' }], [{ uid: 'x', kind: 'toaster' }], [{ uid: 'x', readings: { supplies: [{ name: 'T', percent: 400 }] } }], []]) assert.equal((await report(wrong)).status, 400);
+  assert.equal((await report([printer], 'itops_' + 'x'.repeat(43))).status, 401);
+  assert.equal((await call('GET', '/assets', null, { headers: { Authorization: 'Bearer ' + key } })).status, 401);
+  const { id } = (await org.admin('GET', '/agent-keys')).body.find(k => k.name === 'Collector');
+  await org.admin('DELETE', '/agent-keys/' + id);
+  assert.equal((await report([printer])).status, 401);
+});

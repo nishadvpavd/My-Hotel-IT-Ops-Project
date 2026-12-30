@@ -1,0 +1,57 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: itops_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/itops_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+      - run: docker build -t itops .
+  test-copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: scripts/windows-test-copy.sh "$RUNNER_TEMP/IT-Ops-Console-Test.zip"
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-test-copy, path: "${{ runner.temp }}/IT-Ops-Console-Test.zip", retention-days: 7 }
+  test-copy-on-windows:
+    needs: test-copy
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: windows-test-copy }
+      - shell: pwsh
+        run: |
+          Expand-Archive IT-Ops-Console-Test.zip -DestinationPath 'C:\Test copy'
+          foreach ($run in 1..2) {
+            & 'C:\Test copy\IT-Ops-Console-Test\Start.cmd' --check
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          $prints = foreach ($run in 1..2) {
+            $out = & 'C:\Test copy\IT-Ops-Console-Test\Start for agents on this network.cmd' --check
+            if ($LASTEXITCODE -ne 0) { $out; exit 1 }
+            $out | Select-String 'CHECK agent address' | ForEach-Object { $_.Line }
+          }
+          $prints
+          if ($prints.Count -ne 2 -or $prints[0] -ne $prints[1]) { 'The certificate changed after a restart'; exit 1 }

@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+# Exports from the offline console hold real hotel records. Never commit them.
+/data/
+*backup*.json
+*.secure.json
+IT_Operations_Console*.html
+.wrangler/
+.dev.vars

@@ -1,0 +1,26 @@
+{
+  "name": "hotel-it-ops-console",
+  "version": "4.0.0",
+  "private": true,
+  "description": "Online IT operations console for hotel chains, branches and standalone hotels",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node src/cli/migrate.js",
+    "create-platform-admin": "node src/cli/create-platform-admin.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-socket": "^0.3.5",
+    "selfsigned": "^5.5.0",
+    "wrangler": "^4.177.0"
+  }
+}

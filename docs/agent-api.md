@@ -1,0 +1,55 @@
+# Agent API, version 1
+
+This is the contract for the monitoring agent (runs on a PC or server and reports on itself) and the network collector (runs in a branch and reports on printers, switches, access points, phones and anything else it can reach). Neither exists yet. The server side is ready.
+
+## Keys
+
+A manager creates a key on the **Agent keys** page. Each key belongs to one branch, so a report never names a hotel or branch. A key can only send reports. It is shown once, stored as a hash, and can be switched off.
+
+## Send a report
+
+`POST /api/agent/v1/report` with `Authorization: Bearer itops_…` and a JSON body of 2 MB at most.
+
+```json
+{
+  "source": "collector",
+  "devices": [
+    {
+      "uid": "serial:PRN-77",
+      "kind": "printer",
+      "hostname": "lobby-printer",
+      "ip": "10.10.20.40",
+      "mac": "00:11:22:AA:BB:CC",
+      "serial": "PRN-77",
+      "manufacturer": "Example",
+      "model": "P-100",
+      "reachable": true,
+      "readings": { "supplies": [{ "name": "Black toner", "percent": 8 }] }
+    }
+  ]
+}
+```
+
+The answer is `{ "accepted": 1, "nextReportSeconds": 300 }`. Send the next report after that many seconds. If one device in a report is wrong, nothing in the report is saved and the `400` answer says which device and why. `401` means the key is wrong or switched off.
+
+| Field | Meaning |
+| --- | --- |
+| `source` | `agent` or `collector` |
+| `devices` | 1 to 500 devices |
+| `uid` | Required. An id that stays the same for this device in this branch, up to 200 characters. Use the serial number or MAC address where possible, not the IP address. |
+| `kind` | `computer`, `laptop`, `server`, `printer`, `switch`, `firewall`, `access-point`, `phone`, `ups`, `camera`, `tv`, `pos` or `other` |
+| `hostname`, `ip`, `mac`, `serial`, `manufacturer`, `model`, `os` | Details, all optional |
+| `reachable` | `false` when a collector tried and could not reach the device. The default is `true`. |
+| `inventory` | Any object with further details, such as processor or installed memory |
+| `readings.disks` | List of `{ name, totalBytes, freeBytes, health }` |
+| `readings.memory` | `{ totalBytes, usedBytes }` |
+| `readings.supplies` | List of `{ name, percent }`, where `percent` is what is left. Leave `percent` out when the printer does not say. |
+| `readings.cpuPercent`, `readings.uptimeSeconds`, `readings.latencyMs` | Numbers |
+
+Fields that are left out keep their last known value, so an unreachable device can be sent as just `uid` and `reachable: false`.
+
+## What the server does with it
+
+- **Status.** `online`; `unreachable` when the last report said so; `silent` when nothing has reported on the device for 15 minutes. A collector should send every device it knows in every report, including the unreachable ones.
+- **Asset match.** A device is matched to an asset when exactly one asset in the branch has the same serial number. Otherwise someone can use **Add to assets**.
+- **Not built yet.** Alert rules, the history of readings and connection drops, and updating the matched asset record.

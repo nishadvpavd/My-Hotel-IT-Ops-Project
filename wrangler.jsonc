@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hotel-it-ops-console",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "./public", "run_worker_first": ["/api/*", "/healthz"] },
+  // Runs the application near the database, because each request asks it several questions.
+  "placement": { "mode": "smart" },
+  "observability": { "enabled": true },
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      // The id of your own Hyperdrive configuration. It is not a secret. The database password stays in Cloudflare.
+      "id": "00000000000000000000000000000000"
+    }
+  ]
+}
