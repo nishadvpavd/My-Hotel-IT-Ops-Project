@@ -1,3 +1,4 @@
+export default String.raw`
 -- Organisation > branch > user. A standalone hotel is an organisation with one branch.
 CREATE TABLE organisations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -214,3 +215,4 @@ ALTER TABLE agent_keys ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant ON agent_keys TO itops_tenant USING (org_id = app_org() AND app_branch_ok(branch_id));
 ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant ON devices TO itops_tenant USING (org_id = app_org() AND app_branch_ok(branch_id));
+`;

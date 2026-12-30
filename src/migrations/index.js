@@ -1,0 +1,6 @@
+// Modules, not .sql files, so that the same code runs on Cloudflare, which has no file system.
+// Never change a migration that has been released. Add a new one.
+import base from './001_base.js';
+import signInFailures from './002_sign_in_failures.js';
+
+export const migrations = [['001_base', base], ['002_sign_in_failures', signInFailures]];

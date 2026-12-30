@@ -93,9 +93,9 @@ function readDevice(d, i, source) {
     const serial = opt(d.serial, 'serial');
     if (d.mac && !v.mac(d.mac)) throw v.bad('mac is not valid.');
     if (d.reachable !== undefined && typeof d.reachable !== 'boolean') throw v.bad('reachable must be true or false.');
-    return [v.text(d.uid, 'uid', { required: true }), source, v.oneOf(d.kind ?? 'other', Object.keys(KINDS), 'kind'), opt(d.hostname, 'hostname'), v.ip(d.ip, 'ip'),
-      v.mac(d.mac), serial && !JUNK_SERIAL.test(serial) ? serial : null, opt(d.manufacturer, 'manufacturer'), opt(d.model, 'model'), opt(d.os, 'os'),
-      object(d.inventory, 'inventory'), readReadings(d.readings), d.reachable !== false];
+    return { uid: v.text(d.uid, 'uid', { required: true }), source, kind: v.oneOf(d.kind ?? 'other', Object.keys(KINDS), 'kind'), hostname: opt(d.hostname, 'hostname'),
+      ip: v.ip(d.ip, 'ip'), mac: v.mac(d.mac), serial: serial && !JUNK_SERIAL.test(serial) ? serial : null, manufacturer: opt(d.manufacturer, 'manufacturer'),
+      model: opt(d.model, 'model'), os: opt(d.os, 'os'), inventory: object(d.inventory, 'inventory'), readings: readReadings(d.readings), reachable: d.reachable !== false };
   } catch (e) { throw e instanceof v.AppError ? v.bad(`devices[${i}]: ${e.message}`) : e; }
 }
 
@@ -103,14 +103,14 @@ export async function receiveReport(req, res) {
   const { source, devices: sent } = req.body;
   v.oneOf(source, ['agent', 'collector'], 'source');
   if (!Array.isArray(sent) || !sent.length || sent.length > 500) throw v.bad('devices must be a list of 1 to 500 devices.');
-  const rows = sent.map((d, i) => readDevice(d, i, source)).sort((a, b) => a[0] < b[0] ? -1 : 1);     // one lock order for all reports
+  const rows = [...new Map(sent.map((d, i) => readDevice(d, i, source)).map(d => [d.uid, d])).values()];   // the last entry wins if a uid is repeated
   const { org_id, branch_id } = req.agent;
   await asTenant({ orgId: org_id, branchIds: [branch_id] }, async db => {
-    for (const r of rows) {
-      // Details that a report leaves out keep their last known value, for example while a device is unreachable.
-      await db.query(`
+    // Details that a report leaves out keep their last known value, for example while a device is unreachable.
+    await db.query(`
         INSERT INTO devices AS d (org_id, branch_id, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, last_reachable_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, CASE WHEN $15 THEN now() END)
+        SELECT $1, $2, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, CASE WHEN reachable THEN now() END
+        FROM jsonb_populate_recordset(null::devices, $3) ORDER BY uid
         ON CONFLICT (branch_id, uid) DO UPDATE SET source = excluded.source,
           kind = CASE WHEN excluded.kind = 'other' THEN d.kind ELSE excluded.kind END,
           hostname = coalesce(excluded.hostname, d.hostname), ip = coalesce(excluded.ip, d.ip), mac = coalesce(excluded.mac, d.mac),
@@ -118,12 +118,11 @@ export async function receiveReport(req, res) {
           model = coalesce(excluded.model, d.model), os = coalesce(excluded.os, d.os),
           inventory = d.inventory || excluded.inventory, readings = d.readings || excluded.readings,
           reachable = excluded.reachable, last_report_at = now(), last_reachable_at = coalesce(excluded.last_reachable_at, d.last_reachable_at)`,
-        [org_id, branch_id, ...r]);
-    }
+        [org_id, branch_id, JSON.stringify(rows)]);
     // Match new devices to asset records by serial number, only where exactly one asset has it.
     await db.query(`UPDATE devices d SET asset_id = m.id
       FROM (SELECT lower(serial) AS s, (array_agg(id))[1] AS id FROM assets WHERE branch_id = $1 AND serial <> '' GROUP BY 1 HAVING count(*) = 1) m
-      WHERE d.branch_id = $1 AND d.asset_id IS NULL AND lower(d.serial) = m.s AND d.uid = ANY($2)`, [branch_id, rows.map(r => r[0])]);
+      WHERE d.branch_id = $1 AND d.asset_id IS NULL AND lower(d.serial) = m.s AND d.uid = ANY($2)`, [branch_id, rows.map(r => r.uid)]);
   });
-  res.json({ accepted: rows.length, nextReportSeconds: config.reportIntervalSeconds });
+  res.json({ accepted: sent.length, nextReportSeconds: config.reportIntervalSeconds });
 }

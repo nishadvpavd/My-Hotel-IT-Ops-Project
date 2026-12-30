@@ -8,3 +8,5 @@ node_modules/
 *backup*.json
 *.secure.json
 IT_Operations_Console*.html
+.wrangler/
+.dev.vars

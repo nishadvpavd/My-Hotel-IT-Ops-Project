@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'nod
 import { promisify } from 'node:util';
 
 const scryptAsync = promisify(scrypt);
-const COST = { N: 2 ** 16, r: 8, p: 2, maxmem: 160 * 1024 * 1024 };
+const COST = { N: 2 ** 14, r: 8, p: 5, maxmem: 160 * 1024 * 1024 };   // 16 MB each: Cloudflare gives all requests together 128 MB
 
 export async function hashPassword(password) {
   const salt = randomBytes(16);
@@ -17,6 +17,7 @@ export async function checkPassword(password, stored) {
   return timingSafeEqual(actual, expected);
 }
 
+export const sameSecret = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 export const newToken = () => randomBytes(32).toString('base64url');
 export const hashToken = token => createHash('sha256').update(token).digest('hex');
 

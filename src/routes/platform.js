@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { pool, transaction } from '../db.js';
+import { transaction } from '../db.js';
 import { platformAdmins } from '../auth.js';
 import { hashPassword, temporaryPassword } from '../secrets.js';
 import * as v from '../validate.js';
@@ -9,13 +9,13 @@ export const platform = Router();
 platform.use(platformAdmins);
 
 platform.get('/organisations', async (req, res) => {
-  const { rows } = await pool.query(`
+  const { rows } = await transaction(db => db.query(`
     SELECT o.id, o.code, o.name, o.kind, o.active, o.created_at AS "createdAt",
       (SELECT count(*)::int FROM branches b WHERE b.org_id = o.id AND b.active) AS branches,
       (SELECT count(*)::int FROM users u WHERE u.org_id = o.id AND u.active) AS users,
       (SELECT coalesce(json_agg(json_build_object('id', u.id, 'username', u.username, 'displayName', u.display_name) ORDER BY u.username), '[]')
          FROM users u WHERE u.org_id = o.id AND u.role = 'org_admin' AND u.active) AS admins
-    FROM organisations o ORDER BY o.name`);
+    FROM organisations o ORDER BY o.name`));
   res.json(rows);
 });
 

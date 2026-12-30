@@ -63,3 +63,24 @@ test('cookies are protected and requests from other sites are refused', async ()
   assert.equal((await org.admin('POST', '/logout', {})).status, 200);
   assert.equal((await org.admin('GET', '/me')).status, 401);
 });
+
+test('the setup code creates the first platform administrator once', async () => {
+  const { config } = await import('../src/config.js');
+  const send = body => call('POST', '/setup', { username: 'owner', displayName: 'Owner', next: PASSWORD, ...body });
+  await pool.query("DELETE FROM users WHERE role = 'platform_admin'");
+  assert.equal((await call('GET', '/setup')).body.needed, false);
+  assert.equal((await send({ code: '' })).status, 400);
+  config.setupCode = 'a long setup code';
+  assert.equal((await call('GET', '/setup')).body.needed, true);
+  assert.equal((await send({ code: 'wrong' })).status, 400);
+  const both = await Promise.all([send({ code: 'a long setup code' }), send({ code: 'a long setup code', username: 'second' })]);
+  assert.deepEqual(both.map(r => r.status).sort(), [201, 400]);
+  assert.equal((await call('GET', '/setup')).body.needed, false);
+});
+
+test('too many failed sign-ins from one address are refused', async () => {
+  await pool.query("INSERT INTO sign_in_failures (address) SELECT (SELECT address FROM sign_in_failures LIMIT 1) FROM generate_series(1, 40)");
+  assert.equal((await signIn('HOTEL-A', 'admin')).result.status, 429);
+  await pool.query('DELETE FROM sign_in_failures');
+  assert.equal((await signIn('HOTEL-A', 'admin')).result.status, 200);
+});

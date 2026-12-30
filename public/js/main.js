@@ -32,9 +32,9 @@ function signIn(message = '') {
   });
 }
 
-const passwordFields = html`${field('Current password', 'current', '', { type: 'password', autocomplete: 'current-password', required: true })}
-  ${field('New password', 'next', '', { type: 'password', autocomplete: 'new-password', required: true, minlength: 12, hint: 'At least 12 characters. Three or four unrelated words work well.' })}
+const newPassword = html`${field('New password', 'next', '', { type: 'password', autocomplete: 'new-password', required: true, minlength: 12, hint: 'At least 12 characters. Three or four unrelated words work well.' })}
   ${field('New password again', 'again', '', { type: 'password', autocomplete: 'new-password', required: true })}`;
+const passwordFields = html`${field('Current password', 'current', '', { type: 'password', autocomplete: 'current-password', required: true })}${newPassword}`;
 const sendPassword = f => { if (f.next !== f.again) throw new Error('The two new passwords are not the same.'); return api('POST', '/password', { current: f.current, next: f.next }); };
 
 function firstPassword() {
@@ -43,8 +43,19 @@ function firstPassword() {
   onSubmit($('form', root), async f => sendPassword(f), start);
 }
 
+function firstUse() {
+  show(root, html`<div class="signin"><form><div><h1>Set up the console</h1><p class="sub">Create the platform administrator, who adds the hotels.</p></div>
+    ${field('Setup code', 'code', '', { type: 'password', autocomplete: 'off', required: true, hint: 'The SETUP_CODE you saved in Cloudflare.' })}
+    ${field('Your name', 'displayName', '', { autocomplete: 'name', required: true })}${field('User ID', 'username', '', { autocomplete: 'username', autocapitalize: 'none', required: true })}${newPassword}
+    <div class="error" role="alert"></div><button type="submit" class="btn primary">Create administrator</button></form></div>`);
+  onSubmit($('form', root), async f => { if (f.next !== f.again) throw new Error('The two new passwords are not the same.'); return api('POST', '/setup', f); }, start);
+}
+
 async function start() {
-  try { state.me = await api('GET', '/me'); } catch (e) { return signIn(e.status === 401 ? '' : e.message); }
+  try { state.me = await api('GET', '/me'); } catch (e) {
+    if (e.status !== 401) return signIn(e.message);
+    return (await api('GET', '/setup').catch(() => ({}))).needed ? firstUse() : signIn();
+  }
   if (state.me.mustChangePassword) return firstPassword();
   if (state.me.organisation) await loadBranches();
   frame();

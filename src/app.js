@@ -1,5 +1,4 @@
 import express from 'express';
-import { fileURLToPath } from 'node:url';
 import { pool } from './db.js';
 import { config } from './config.js';
 import { requireUser, requirePasswordChanged, managers } from './auth.js';
@@ -10,7 +9,8 @@ import { organisation } from './routes/organisation.js';
 import { inventory, importRoute } from './routes/inventory.js';
 import { devices, requireAgentKey, receiveReport } from './routes/devices.js';
 
-export function createApp() {
+/** staticDir: folder with the screens. Left out on Cloudflare, which serves them itself. */
+export function createApp({ staticDir } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
@@ -38,7 +38,7 @@ export function createApp() {
     if (req.method !== 'GET' && req.headers['x-itops'] !== '1') throw new AppError(403, 'This request did not come from the console.');
     next();
   });
-  api.post('/import/console', requireUser, requirePasswordChanged, managers, express.json({ limit: '40mb' }), needBody, importRoute);
+  api.post('/import/console', requireUser, requirePasswordChanged, managers, express.json({ limit: '20mb' }), needBody, importRoute);
   api.use(express.json({ limit: '200kb' }), (req, res, next) => { if (!['GET', 'DELETE'].includes(req.method)) return needBody(req, res, next); next(); });
   api.use(session);
   api.use(requireUser);
@@ -53,7 +53,7 @@ export function createApp() {
   api.use(() => { throw new AppError(404, 'There is nothing at this address.'); });
   app.use('/api', api);
 
-  app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
+  if (staticDir) app.use(express.static(staticDir));
 
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);

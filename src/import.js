@@ -1,4 +1,4 @@
-import { ASSET_FIELDS, insertAsset } from './assets.js';
+import { ASSET_FIELDS } from './assets.js';
 import * as v from './validate.js';
 
 const MODULES = { ipAssignments: 'IP and DID assignments', amc: 'AMC and contracts', cases: 'support cases', purchases: 'purchases', projects: 'projects',
@@ -36,6 +36,7 @@ export async function importConsole(db, orgId, branchId, data, { updateExisting,
     return id;
   };
 
+  let added = [], changed = [];
   const existingAssets = await known('assets');
   for (const raw of list(data.assets)) {
     const id = legacyId(raw, result.assets, 'Asset');
@@ -46,19 +47,15 @@ export async function importConsole(db, orgId, branchId, data, { updateExisting,
     if (existing && !updateExisting) { result.assets.unchanged++; continue; }
     const { columns, details, problems } = convertAsset(a);
     problems.forEach(p => warnings.push(`Asset "${columns.name}": ${p}`));
-    if (existing) {
-      result.assets.updated++;
-      if (!preview) {
-        const names = Object.keys(columns);
-        await db.query(`UPDATE assets SET ${names.map((n, i) => `${n} = $${i + 3}`).join(', ')}, details = details || $2, version = version + 1, updated_at = now() WHERE id = $1`,
-          [existing, details, ...Object.values(columns)]);
-      }
-    } else {
-      result.assets.added++;
-      if (!preview) await insertAsset(db, orgId, branchId, columns, details, { legacy_id: id });
-    }
+    result.assets[existing ? 'updated' : 'added']++;
+    (existing ? changed : added).push({ id: existing, legacy_id: id, ...columns, details });
+  }
+  if (!preview) {
+    await insertRows(db, 'assets', orgId, branchId, added);
+    await updateRows(db, 'assets', changed);
   }
 
+  added = []; changed = [];
   const existingVlans = await known('vlans');
   for (const raw of list(data.vlans)) {
     const id = legacyId(raw, result.vlans, 'VLAN');
@@ -69,13 +66,12 @@ export async function importConsole(db, orgId, branchId, data, { updateExisting,
     if (existing && !updateExisting) { result.vlans.unchanged++; continue; }
     let net = null, notes = v.clean(raw.notes);
     try { net = v.subnet(raw.subnet); } catch (e) { notes = `${notes}\nSubnet in the old console: ${v.clean(raw.subnet)}`.trim(); warnings.push(`VLAN "${name}": ${e.message} It was kept in the notes.`); }
-    if (existing) {
-      result.vlans.updated++;
-      if (!preview) await db.query('UPDATE vlans SET vid=$2, name=$3, subnet=$4, notes=$5, version=version+1, updated_at=now() WHERE id=$1', [existing, vid, name, net, notes]);
-    } else {
-      result.vlans.added++;
-      if (!preview) await db.query('INSERT INTO vlans (org_id, branch_id, legacy_id, vid, name, subnet, notes) VALUES ($1,$2,$3,$4,$5,$6,$7)', [orgId, branchId, id, vid, name, net, notes]);
-    }
+    result.vlans[existing ? 'updated' : 'added']++;
+    (existing ? changed : added).push({ id: existing, legacy_id: id, vid, name, subnet: net, notes });
+  }
+  if (!preview) {
+    await insertRows(db, 'vlans', orgId, branchId, added);
+    await updateRows(db, 'vlans', changed);
   }
 
   for (const [key, label] of Object.entries(MODULES)) {
@@ -83,6 +79,21 @@ export async function importConsole(db, orgId, branchId, data, { updateExisting,
     if (n) result.notImported.push({ label, count: n });
   }
   return result;
+}
+
+/* One statement for all rows, because the database can be far from the application. Column names come from this file, never from the import. */
+const columnsOf = rows => Object.keys(rows[0]).filter(c => c !== 'id');
+async function insertRows(db, table, orgId, branchId, rows) {
+  if (!rows.length) return;
+  const names = columnsOf(rows).join(', ');
+  await db.query(`INSERT INTO ${table} (org_id, branch_id, ${names}) SELECT $1, $2, ${names} FROM jsonb_populate_recordset(null::${table}, $3)`,
+    [orgId, branchId, JSON.stringify(rows)]);
+}
+async function updateRows(db, table, rows) {
+  if (!rows.length) return;
+  const set = columnsOf(rows).map(c => c === 'details' ? 'details = t.details || r.details' : `${c} = r.${c}`).join(', ');
+  await db.query(`UPDATE ${table} t SET ${set}, version = t.version + 1, updated_at = now() FROM jsonb_populate_recordset(null::${table}, $1) r WHERE t.id = r.id`,
+    [JSON.stringify(rows)]);
 }
 
 function convertAsset(a) {

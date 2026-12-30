@@ -88,6 +88,10 @@ test('agents report devices for their own branch only', async () => {
   assert.deepEqual([(await one('prn-77')).assetId, (await one('prn-77')).mac, (await one('prn-77')).status], [asset, '00:11:22:AA:BB:CC', 'online']);
   assert.equal((await one('pc-1')).serial, null);
 
+  assert.equal((await report([{ uid: 'twice', hostname: 'a' }, { uid: 'twice', hostname: 'b' }])).body.accepted, 2);
+  assert.equal((await one('twice')).hostname, 'b');
+  await pool.query("DELETE FROM devices WHERE uid = 'twice'");
+
   // A lost connection keeps the last known details.
   const lastSeen = (await one('prn-77')).lastReachableAt;
   await report([{ uid: 'prn-77', reachable: false }]);

@@ -1,15 +1,32 @@
 import pg from 'pg';
-import { readdir, readFile } from 'node:fs/promises';
 import { config } from './config.js';
+import { migrations } from './migrations/index.js';
 
 pg.types.setTypeParser(pg.types.builtins.DATE, v => v);              // keep dates as YYYY-MM-DD
 pg.types.setTypeParser(pg.types.builtins.NUMERIC, v => Number(v));
 
-export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 15 });
-pool.on('error', e => console.error('Database connection lost:', e.message));
+let source;                                                           // where connections come from
+/** Cloudflare calls this: there, a connection may not outlive its request, and Hyperdrive does the pooling. */
+export const useConnections = connect => { source = { connect }; };
+function connections() {
+  if (!source) {
+    source = new pg.Pool({ connectionString: config.databaseUrl, max: config.databaseConnections });
+    source.on('error', e => console.error('Database connection lost:', e.message));
+  }
+  return source;
+}
+
+export const pool = {
+  async query(text, values) {
+    const client = await connections().connect();
+    let failed;
+    try { return await client.query(text, values); } catch (e) { failed = e; throw e; } finally { client.release(failed && !failed.code); }
+  },
+  end: async () => { await source?.end?.(); }
+};
 
 export async function transaction(fn) {
-  const client = await pool.connect();
+  const client = await connections().connect();
   let broken;
   try {
     await client.query('BEGIN');
@@ -36,14 +53,13 @@ export function asTenant({ orgId, branchIds }, fn) {
 }
 
 export async function migrate() {
-  const dir = new URL('./migrations/', import.meta.url);
   await transaction(async db => {
     await db.query('SELECT pg_advisory_xact_lock(727001)');           // two servers starting together
     await db.query('CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())');
     const done = new Set((await db.query('SELECT name FROM schema_migrations')).rows.map(r => r.name));
-    for (const name of (await readdir(dir)).filter(n => n.endsWith('.sql')).sort()) {
+    for (const [name, sql] of migrations) {
       if (done.has(name)) continue;
-      await db.query(await readFile(new URL(name, dir), 'utf8'));
+      await db.query(sql);
       await db.query('INSERT INTO schema_migrations (name) VALUES ($1)', [name]);
       console.log('Applied migration', name);
     }
