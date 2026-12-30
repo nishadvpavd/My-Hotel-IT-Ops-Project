@@ -8,7 +8,8 @@ One online console for hotel chains with several branches and for standalone hot
 - **Overview** of all branches a user can see.
 - **Assets and VLANs**, with import from the offline console (version 3.7).
 - **Monitored devices** and an [API for agents and collectors](docs/agent-api.md). The [agent](agent/README.md) runs on PCs and servers. On one computer in each branch it also checks the connection of printers, switches, access points, phones, cameras and other devices, and reads printer toner.
-- **Alerts** on the overview for full or failing disks, high memory use, lost and unstable connections, low toner and printer errors.
+- **Alerts** on the overview for full, hot, worn or failing disks, high memory and processor use, lost and unstable connections, low toner, printer errors, antivirus, firewall, missing updates, stopped services, unexpected restarts and hardware errors.
+- **New software.** Programs and services that appear on a computer are shown until someone approves them for the hotel.
 - **Audit log** of every change.
 
 Not online yet: disposal, projects, contracts, purchases, consumables, cases, access, IP and phone records, lines, roster, vault, reports, spreadsheet export, automatic asset tag numbers. Keep using the offline console for these.

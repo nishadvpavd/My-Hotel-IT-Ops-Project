@@ -4,6 +4,7 @@ import base from './001_base.js';
 import signInFailures from './002_sign_in_failures.js';
 import alertEmails from './003_alert_emails.js';
 import unreachableSince from './004_unreachable_since.js';
+import software from './005_software.js';
 
 export const migrations = [['001_base', base], ['002_sign_in_failures', signInFailures], ['003_alert_emails', alertEmails],
-  ['004_unreachable_since', unreachableSince]];
+  ['004_unreachable_since', unreachableSince], ['005_software', software]];

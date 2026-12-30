@@ -190,32 +190,37 @@ $bad=@{}
 try { $drives=@(Get-CimInstance Win32_DiskDrive)
   foreach($p in Get-CimInstance -Namespace root\wmi MSStorageDriver_FailurePredictStatus){ if($p.PredictFailure){ foreach($d in $drives){ if($p.InstanceName -like ([WildcardPattern]::Escape($d.PNPDeviceID)+'*')){ $bad["$($d.Index)"]=$true } } } } } catch {}
 $disks=@(foreach($d in Get-PhysicalDisk){
-  $wear=$null; try { $wear=($d|Get-StorageReliabilityCounter).Wear } catch {}
+  $c=$null; try { $c=$d|Get-StorageReliabilityCounter } catch {}
   [pscustomobject]@{Number="$($d.DeviceId)";Name="$($d.FriendlyName)";Serial="$($d.SerialNumber)";Size=[uint64]$d.Size
     Media=[int]$d.CimInstanceProperties['MediaType'].Value;Health=[int]$d.CimInstanceProperties['HealthStatus'].Value
-    Wear=$wear;Predict=[bool]$bad["$($d.DeviceId)"]} })
+    Wear=$c.Wear;Temperature=$c.Temperature;Predict=[bool]$bad["$($d.DeviceId)"]} })
 $volumes=@(foreach($p in Get-Partition){ if("$($p.DriveLetter)" -match '^[A-Z]$'){ [pscustomobject]@{Letter="$($p.DriveLetter)";Disk="$($p.DiskNumber)"} } })
 ConvertTo-Json -Compress -Depth 4 ([pscustomobject]@{Disks=$disks;Volumes=$volumes})`
 
 func readDiskHealth() (diskHealth, error) {
-	dir, err := windows.GetSystemDirectory()
+	out, err := powershell(healthQuery, 90*time.Second)
 	if err != nil {
 		return diskHealth{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	return parseDiskHealth(out)
+}
+
+func powershell(query string, limit time.Duration) ([]byte, error) {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(dir, `WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-NonInteractive", "-Command", healthQuery)
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, `WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-NonInteractive", "-Command", query)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
 	out, err := cmd.Output()
-	if err != nil {
-		var x *exec.ExitError
-		if errors.As(err, &x) {
-			return diskHealth{}, fmt.Errorf("%w %.300s", err, x.Stderr)
-		}
-		return diskHealth{}, err
+	var x *exec.ExitError
+	if errors.As(err, &x) {
+		return nil, fmt.Errorf("%w %.300s", err, x.Stderr)
 	}
-	return parseDiskHealth(out)
+	return out, err
 }

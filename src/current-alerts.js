@@ -1,5 +1,6 @@
 import { config } from './config.js';
 import { allAlerts, hotelRules } from './alerts.js';
+import { NEW_SOFTWARE } from './software.js';
 
 /** online: heard from and reachable. unreachable: a collector could not reach it. silent: nothing has reported on it lately. off: the same, but its agent said that it was being switched off. */
 export const DEVICE_STATUS = `CASE WHEN d.last_report_at < now() - interval '${config.silentAfterSeconds} seconds'
@@ -17,7 +18,7 @@ export const DEVICES = `devices d JOIN branches b ON b.id = d.branch_id AND b.ac
   AND NOT (d.source = 'collector' AND EXISTS (SELECT 1 FROM devices a CROSS JOIN LATERAL (SELECT d.*) c WHERE ${SAME}))
   LEFT JOIN LATERAL (SELECT c.reachable, c.last_reachable_at, c.readings FROM devices c CROSS JOIN LATERAL (SELECT d.*) a
     WHERE ${SAME} AND c.last_report_at >= now() - interval '${config.silentAfterSeconds} seconds' ORDER BY c.last_report_at DESC LIMIT 1) n ON true`;
-export const DEVICE_FIELDS = `d.id, d.branch_id AS "branchId", b.name AS "branchName", d.uid, d.source, d.kind, d.readings, d.inventory, ${DEVICE_STATUS} AS status,
+export const DEVICE_FIELDS = `d.id, d.branch_id AS "branchId", b.name AS "branchName", d.uid, d.source, d.kind, d.readings, d.inventory, ${NEW_SOFTWARE} AS "newSoftware", ${DEVICE_STATUS} AS status,
   d.last_report_at AS "lastReportAt", d.last_reachable_at AS "lastReachableAt",
   coalesce(extract(epoch FROM now() - d.unreachable_since) / 60, 1e9)::float AS "unreachableMinutes",
   n.reachable AS "seenUp", n.last_reachable_at AS "seenUpAt", n.readings AS "seenReadings"`;

@@ -1,5 +1,7 @@
 /** What is wrong with a device right now, judged from its latest report and the rules of its hotel. No database or Node code in here: the server also runs on Cloudflare Workers. */
 
+import { SYSTEM_RULES, systemFindings } from './system-alerts.js';
+
 /**
  * Every kind of alert. Each hotel can change each of them on the Alert settings page, which draws itself from this list.
  * normally: the level when the hotel leaves it at "Standard", in words.
@@ -21,7 +23,8 @@ export const RULES = {
   'server-off': { label: 'Server shut down or asleep', normally: 'warning' },
   'disk-space': { label: 'Disk almost full', normally: 'by the limits', limits: { warn: 10, crit: 5, bad: 'below', unit: '% free' } },
   'disk-health': { label: 'Disk failing', normally: 'high, or warning if the disk only reports a warning' },
-  memory: { label: 'RAM almost full', normally: 'by the limits', limits: { warn: 90, crit: 95, bad: 'above', unit: '% used' } }
+  memory: { label: 'RAM almost full', normally: 'by the limits', limits: { warn: 90, crit: 95, bad: 'above', unit: '% used' } },
+  ...SYSTEM_RULES
 };
 export const LEVELS = ['standard', 'crit', 'warn', 'off'];
 
@@ -55,11 +58,12 @@ const HEALTH_TEXT = { warning: 'the disk reports a warning', unhealthy: 'the dis
 const usable = n => typeof n === 'number' && Number.isFinite(n);
 
 /**
- * Takes { kind, status, source, readings, inventory, lastReachableAt, unreachableMinutes, onNetwork } and returns a list of { rule, level: 'crit' | 'warn', email, code, key, text }, the worst first.
+ * Takes { kind, status, source, readings, inventory, lastReachableAt, unreachableMinutes, onNetwork, newSoftware } and returns a list of { rule, level: 'crit' | 'warn', email, code, key, text }, the worst first.
  * onNetwork is for a computer with an agent that a collector checks too: true or false for what the collector saw, otherwise left out.
  * key names the problem within its device and stays the same while it lasts, so that it is emailed once.
  */
-export function deviceAlerts({ kind, status, source, readings, inventory, lastReachableAt, unreachableMinutes = Infinity, onNetwork }, rules = DEFAULTS) {
+export function deviceAlerts(device, rules = DEFAULTS) {
+  const { kind, status, source, readings, inventory, lastReachableAt, unreachableMinutes = Infinity, onNetwork } = device;
   const out = [];
   const add = (rule, normalLevel, code, text, part) => {
     const applied = normalLevel && applyRule(rules, rule, normalLevel);
@@ -76,7 +80,7 @@ export function deviceAlerts({ kind, status, source, readings, inventory, lastRe
   }
   if (status === 'silent') {
     const rule = server && source !== 'collector' ? 'server-silent' : 'computer-silent';
-    if (source === 'collector') add(rule, 'warn', 'connection', 'Not checked for over 15 minutes. Remove it here if it left the device list');
+    if (source === 'collector') add(rule, 'warn', 'connection', 'Not checked for over 15 minutes. If it left the device list, remove it under Monitored devices');
     else if (onNetwork === true) add(rule, 'warn', 'connection', 'The agent stopped reporting, but the computer still answers on the network');
     else add(rule, server ? 'crit' : 'warn', 'connection', `Lost contact: no report for over 15 minutes${onNetwork === false ? ', and not reachable on the network' : ''}`);
   }
@@ -107,6 +111,7 @@ export function deviceAlerts({ kind, status, source, readings, inventory, lastRe
       if (Object.hasOwn(PRINTER_ERRORS, e) && !(e === 'lowToner' && (levels || printerErrors.includes('noToner')))) add(/Toner$/.test(e) ? 'toner' : 'printer-error', 'warn', 'printer', PRINTER_ERRORS[e], e);
     }
   }
+  for (const f of systemFindings(device)) add(f.rule, f.level || levelOf(rules, f.rule, f.value), f.rule, f.text, f.part);
   return out.sort(worstFirst);
 }
 
@@ -120,7 +125,7 @@ export function allAlerts(devices, rulesOf = () => DEFAULTS) {
     const rules = rulesOf(branchId), found = new Map(list.map(d => [d, deviceAlerts(d, rules)]));
     const explained = new Set();                     // devices whose lost connection is covered by another alert
     const wholeBranch = applyRule(rules, 'branch-lost', 'crit'), noCollector = applyRule(rules, 'collector-lost', 'crit'), noSwitch = applyRule(rules, 'unreachable', 'crit');
-    const own = ({ readings, inventory, onNetwork, uid, source, unreachableMinutes, ...d }, alert) => out.push({ ...d, ...alert });
+    const own = ({ readings, inventory, newSoftware, onNetwork, uid, source, unreachableMinutes, ...d }, alert) => out.push({ ...d, ...alert });
     const agents = list.filter(d => d.source === 'agent'), checkedBy = Map.groupBy(list.filter(d => d.source === 'collector'), d => d.inventory?.collector);
 
     // Nobody in the branch reports any more, and not because everything was switched off.

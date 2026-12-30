@@ -146,6 +146,7 @@ func once(cfg config) (device, error) {
 	a.load.sample()
 	time.Sleep(time.Second)
 	a.load.sample()
+	a.seen = inspect(inspection{})
 	return a.describe(), nil
 }
 
