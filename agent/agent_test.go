@@ -90,7 +90,7 @@ func TestJunkIDs(t *testing.T) {
 
 func TestDiskHealth(t *testing.T) {
 	h, err := parseDiskHealth([]byte(`{"Disks":[
-		{"Number":"0","Name":"SSD A","Serial":" S1 ","Size":500,"Media":4,"Health":0,"Wear":12,"Predict":false},
+		{"Number":"0","Name":"SSD A","Serial":" S1 ","Size":500,"Media":4,"Health":0,"Wear":12,"Temperature":41,"Predict":false},
 		{"Number":"1","Name":"HDD B","Serial":"S2","Size":900,"Media":3,"Health":0,"Wear":null,"Predict":true},
 		{"Number":"2","Name":"HDD C","Serial":"S3","Size":900,"Media":3,"Health":1,"Wear":0,"Predict":false}],
 		"Volumes":[{"Letter":"C","Disk":"0"},{"Letter":"D","Disk":"0"},{"Letter":"D","Disk":"1"}]}`))
@@ -101,6 +101,9 @@ func TestDiskHealth(t *testing.T) {
 		t.Errorf("got %+v", h.Physical)
 	}
 	got := withHealth([]disk{{Name: "C:"}, {Name: "D:"}, {Name: "E:"}}, h)
+	if got[0].TemperatureC != 41 || got[1].WearPercent != 12 || got[2].TemperatureC != 0 {
+		t.Errorf("temperature or wear is wrong: %+v", got)
+	}
 	var all []string
 	for _, d := range got {
 		all = append(all, d.Name+"="+d.Health)
@@ -252,5 +255,49 @@ func TestLocalConsole(t *testing.T) {
 	}
 	if unknownCertificate("https://203.0.113.5") != "" || unknownCertificate("https://console.example.com") != "" {
 		t.Error("an unknown certificate was offered for an address on the internet")
+	}
+}
+
+func TestSystemState(t *testing.T) {
+	read := func(raw string) string {
+		s, err := parseSystemState([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := json.Marshal(s)
+		return string(out)
+	}
+	for in, want := range map[string]string{
+		// Nothing could be read: nothing is claimed.
+		`{"Center":{"Antivirus":[],"Firewall":[]},"Defender":null,"Firewall":null,"Stopped":null}`: `{}`,
+		// A PC with another antivirus and firewall. Defender and the Windows firewall are off, as they should be.
+		`{"Center":{"Antivirus":[{"Name":"Windows Defender","State":393472},{"Name":"Other AV","State":266240}],"Firewall":[{"Name":"Other FW","State":266240}]},"Defender":{"On":false},"Firewall":[{"Name":"Public","On":false}]}`: `{"antivirus":{"name":"Other AV","enabled":true,"upToDate":true},"firewallOff":[]}`,
+		`{"Center":{"Antivirus":[{"Name":"Windows Defender","State":397584}]}}`: `{"antivirus":{"name":"Windows Defender","enabled":true,"upToDate":false}}`,
+		// Servers
+		`{"Defender":{"On":false}}`:                                                                                      `{"antivirus":{"name":"Microsoft Defender","enabled":false}}`,
+		`{"Defender":{"On":true,"SignatureAge":30}}`:                                                                     `{"antivirus":{"name":"Microsoft Defender","enabled":true,"upToDate":false}}`,
+		`{"Defender":{"On":false},"OtherAntivirus":"Other AV"}`:                                                          `{"antivirus":{"name":"Other AV","enabled":true}}`,
+		`{"Defender":{"On":false,"Passive":true}}`:                                                                       `{}`,
+		`{"Firewall":[{"Name":"Domain","On":true},{"Name":"Public","On":false}],"FirewallService":true}`:                 `{"firewallOff":["Public"]}`,
+		`{"Firewall":[{"Name":"Domain","On":true}],"FirewallService":false}`:                                             `{"firewallOff":["Domain"]}`,
+		`{"RestartPending":true,"UnexpectedRestarts":2,"DiskErrors":0,"UptimeMinutes":5,"Stopped":[{"Name":"Spooler"}]}`: `{"restartPending":true,"unexpectedRestarts7d":2,"diskErrors24h":0}`,
+		`{"UptimeMinutes":50,"Stopped":[{"Name":"Spooler","Title":"Print Spooler"},{"Name":"edgeupdate"},{"Name":"a","Trigger":true},{"Name":"b","Delayed":true},{"Name":"c","Delayed":true,"Exit":1067}]}`: `{"stoppedServices":["Print Spooler","c"]}`,
+	} {
+		if got := read(in); got != want {
+			t.Errorf("%s\n gave %s\n want %s", in, got, want)
+		}
+	}
+	if u, err := parseUpdates([]byte(`{"Missing":0,"OldestDays":null,"CheckDays":3}`)); err != nil || *u.Missing != 0 || u.OldestDays != nil || *u.CheckDays != 3 {
+		t.Errorf("updates: %+v %v", u, err)
+	}
+}
+
+func TestTidy(t *testing.T) {
+	got := tidy([]software{{"b", "2", ""}, {" a ", "1", "Maker"}, {"a", "1", "Maker"}, {"", "1", "x"}, {strings.Repeat("é", 300), "", ""}})
+	if len(got) != 3 || got[0] != (software{"a", "1", "Maker"}) || len([]rune(got[2].Name)) != 250 {
+		t.Errorf("got %+v", got)
+	}
+	if (softwareLists{programs: got}).sum() == (softwareLists{services: got}).sum() {
+		t.Error("the checksum does not tell programs from services")
 	}
 }

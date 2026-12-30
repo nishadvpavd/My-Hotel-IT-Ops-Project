@@ -1,5 +1,7 @@
 /** What is wrong with a device right now, judged from its latest report and the rules of its hotel. No database or Node code in here: the server also runs on Cloudflare Workers. */
 
+import { SYSTEM_RULES, systemFindings } from './system-alerts.js';
+
 /**
  * Every kind of alert. Each hotel can change each of them on the Alert settings page, which draws itself from this list.
  * normally: the level when the hotel leaves it at "Standard", in words.
@@ -13,7 +15,8 @@ export const RULES = {
   'server-off': { label: 'Server shut down or asleep', normally: 'warning' },
   'disk-space': { label: 'Disk almost full', normally: 'by the limits', limits: { warn: 10, crit: 5, bad: 'below', unit: '% free' } },
   'disk-health': { label: 'Disk failing', normally: 'high, or warning if the disk only reports a warning' },
-  memory: { label: 'RAM almost full', normally: 'by the limits', limits: { warn: 90, crit: 95, bad: 'above', unit: '% used' } }
+  memory: { label: 'RAM almost full', normally: 'by the limits', limits: { warn: 90, crit: 95, bad: 'above', unit: '% used' } },
+  ...SYSTEM_RULES
 };
 export const LEVELS = ['standard', 'crit', 'warn', 'off'];
 
@@ -44,10 +47,11 @@ const HEALTH_TEXT = { warning: 'the disk reports a warning', unhealthy: 'the dis
 const usable = n => typeof n === 'number' && Number.isFinite(n);
 
 /**
- * Takes { kind, status, readings, inventory } and returns a list of { rule, level: 'crit' | 'warn', email, code, key, text }, the worst first.
+ * Takes { kind, status, readings, inventory, newSoftware } and returns a list of { rule, level: 'crit' | 'warn', email, code, key, text }, the worst first.
  * key names the problem within its device and stays the same while it lasts, so that it is emailed once.
  */
-export function deviceAlerts({ kind, status, readings, inventory }, rules = DEFAULTS) {
+export function deviceAlerts(device, rules = DEFAULTS) {
+  const { kind, status, readings, inventory } = device;
   const out = [];
   const add = (rule, normalLevel, code, text, part) => {
     const applied = normalLevel && applyRule(rules, rule, normalLevel);
@@ -72,5 +76,6 @@ export function deviceAlerts({ kind, status, readings, inventory }, rules = DEFA
     const used = memory.usedBytes / memory.totalBytes * 100;
     add('memory', levelOf(rules, 'memory', used), 'memory', `RAM is ${Math.floor(used)}% used`);
   }
+  for (const f of systemFindings(device)) add(f.rule, f.level || levelOf(rules, f.rule, f.value), f.rule, f.text, f.part);
   return out.sort(worstFirst);
 }

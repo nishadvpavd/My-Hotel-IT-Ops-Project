@@ -39,20 +39,25 @@ type device struct {
 	Reachable    bool           `json:"reachable"`
 	Inventory    map[string]any `json:"inventory,omitempty"`
 	Readings     *readings      `json:"readings,omitempty"`
+	Programs     []software     `json:"programs,omitempty"`
+	Services     []software     `json:"services,omitempty"`
 }
 
 type readings struct {
-	Disks         []disk   `json:"disks,omitempty"`
-	Memory        *memory  `json:"memory,omitempty"`
-	CPUPercent    *float64 `json:"cpuPercent,omitempty"`
-	UptimeSeconds float64  `json:"uptimeSeconds,omitempty"`
+	Disks         []disk       `json:"disks,omitempty"`
+	Memory        *memory      `json:"memory,omitempty"`
+	CPUPercent    *float64     `json:"cpuPercent,omitempty"`
+	UptimeSeconds float64      `json:"uptimeSeconds,omitempty"`
+	System        *systemState `json:"system,omitempty"`
 }
 
 type disk struct {
-	Name       string  `json:"name"`
-	TotalBytes uint64  `json:"totalBytes,omitempty"`
-	FreeBytes  *uint64 `json:"freeBytes,omitempty"`
-	Health     string  `json:"health,omitempty"`
+	Name         string  `json:"name"`
+	TotalBytes   uint64  `json:"totalBytes,omitempty"`
+	FreeBytes    *uint64 `json:"freeBytes,omitempty"`
+	Health       string  `json:"health,omitempty"`
+	TemperatureC int     `json:"temperatureC,omitempty"`
+	WearPercent  int     `json:"wearPercent,omitempty"`
 }
 
 type memory struct {

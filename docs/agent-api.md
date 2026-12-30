@@ -41,9 +41,11 @@ The answer is `{ "accepted": 1, "nextReportSeconds": 300 }`. Send the next repor
 | `hostname`, `ip`, `mac`, `serial`, `manufacturer`, `model`, `os` | Details, all optional |
 | `reachable` | `false` when a collector tried and could not reach the device. The default is `true`. |
 | `inventory` | Any object with further details, such as processor or installed memory |
-| `readings.disks` | List of `{ name, totalBytes, freeBytes, health }` |
+| `readings.disks` | List of `{ name, totalBytes, freeBytes, health, temperatureC, wearPercent }` |
 | `readings.memory` | `{ totalBytes, usedBytes }` |
 | `readings.supplies` | List of `{ name, percent }`, where `percent` is what is left. Leave `percent` out when the printer does not say. |
+| `readings.system` | The condition of a computer: `antivirus` `{ name, enabled, upToDate }`, `firewallOff` (list of network types), `missingUpdates`, `missingUpdateDays`, `updateCheckDays`, `restartPending`, `stoppedServices` (list of names), `unexpectedRestarts7d`, `diskErrors24h`, `hardwareErrors24h`. Leave out what is not known. It replaces the last one as a whole. |
+| `programs`, `services` | Complete lists of `{ name, version, origin }`, up to 3000 each. `origin` is the maker of a program or the file of a service. Send them when they change and once a day, not in every report. |
 | `readings.cpuPercent`, `readings.uptimeSeconds`, `readings.latencyMs` | Numbers |
 
 Fields that are left out keep their last known value, so an unreachable device can be sent as just `uid` and `reachable: false`.
@@ -52,5 +54,6 @@ Fields that are left out keep their last known value, so an unreachable device c
 
 - **Status.** `online`; `unreachable` when the last report said so; `silent` when nothing has reported on the device for 15 minutes; `off` in place of `silent` when the last report had `inventory.powerState` set to `shutdown` or `sleep`. The agent sends that as its last words and `running` in every other report. A collector should send every device it knows in every report, including the unreachable ones.
 - **Asset match.** A device is matched to an asset when exactly one asset in the branch has the same serial number. Otherwise someone can use **Add to assets**.
-- **Alerts.** Worked out from the latest report each time someone looks (`src/alerts.js`): less than 10% free on a disk (critical below 5%), a disk that reports bad health, memory 90% used (critical from 95%), a device that cannot be reached, and a computer that lost contact (critical for a server). `health` is one of `Healthy`, `Warning`, `Unhealthy`, `Failure predicted` or `Unknown`.
+- **Alerts.** Worked out from the latest report each time someone looks (`src/alerts.js`): less than 10% free on a disk (critical below 5%), a disk that reports bad health, memory 90% used (critical from 95%), a device that cannot be reached, a computer that lost contact (critical for a server), and the condition of a computer (`src/system-alerts.js`). Each hotel can change the rules. `health` is one of `Healthy`, `Warning`, `Unhealthy`, `Failure predicted` or `Unknown`.
+- **New software.** The first list of programs or services from a device is its starting point. What appears later raises an alert until someone approves it for the hotel under **New software**. Versions do not count, so an update is not new. A program from another maker, or a service with another file, is.
 - **Not built yet.** Alerts for toner, messages by email or phone, the history of readings and connection drops, and updating the matched asset record.

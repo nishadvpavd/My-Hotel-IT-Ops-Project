@@ -8,13 +8,14 @@ import (
 )
 
 type physicalDisk struct {
-	Number   string `json:"number"`
-	Name     string `json:"name"`
-	Serial   string `json:"serial,omitempty"`
-	Type     string `json:"type,omitempty"`
-	Bytes    uint64 `json:"bytes,omitempty"`
-	Health   string `json:"health"`
-	WearUsed *int   `json:"wearUsedPercent,omitempty"`
+	Number      string `json:"number"`
+	Name        string `json:"name"`
+	Serial      string `json:"serial,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Bytes       uint64 `json:"bytes,omitempty"`
+	Health      string `json:"health"`
+	WearUsed    *int   `json:"wearUsedPercent,omitempty"`
+	Temperature int    `json:"temperatureC,omitempty"`
 }
 
 type diskHealth struct {
@@ -30,7 +31,7 @@ func parseDiskHealth(raw []byte) (diskHealth, error) {
 			Number, Name, Serial string
 			Media, Health        int
 			Size                 uint64
-			Wear                 *int
+			Wear, Temperature    *int
 			Predict              bool
 		}
 		Volumes []struct {
@@ -55,6 +56,9 @@ func parseDiskHealth(raw []byte) (diskHealth, error) {
 		if d.Wear != nil && *d.Wear > 0 && *d.Wear <= 100 { // many disks answer 0 when they do not know
 			p.WearUsed = d.Wear
 		}
+		if d.Temperature != nil && *d.Temperature > 0 && *d.Temperature < 120 {
+			p.Temperature = *d.Temperature
+		}
 		out.Physical = append(out.Physical, p)
 	}
 	for _, v := range in.Volumes {
@@ -76,6 +80,10 @@ func withHealth(volumes []disk, h diskHealth) []disk {
 			if slices.Contains(h.Volumes[v.Name], p.Number) {
 				worst = max(worst, slices.Index(badness, p.Health))
 				shown[p.Number] = true
+				volumes[i].TemperatureC = max(volumes[i].TemperatureC, p.Temperature)
+				if p.WearUsed != nil {
+					volumes[i].WearPercent = max(volumes[i].WearPercent, *p.WearUsed)
+				}
 			}
 		}
 		if worst >= 0 {

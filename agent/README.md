@@ -1,8 +1,8 @@
 # Monitoring agent for PCs and servers
 
-A small program that runs as a service and reports its own computer to the console: details, disks, memory and processor. It works with the online console and with a console inside the hotel's own network. It needs no internet for the second one.
+A small program that runs as a service and reports its own computer to the console: details, disks, memory, protection, faults, and the programs and services on it. It works with the online console and with a console inside the hotel's own network. It needs no internet for the second one.
 
-Runs on 64-bit Windows 10, Windows 11 and Windows Server 2016 or newer. It also runs on 64-bit Linux with systemd, without disk health.
+Runs on 64-bit Windows 10, Windows 11 and Windows Server 2016 or newer. It also runs on 64-bit Linux with systemd, where it reports less: no disk health, protection, updates, faults or programs.
 
 ## Install on one computer
 
@@ -37,9 +37,24 @@ A key in a script can be read by everyone who can read the script. Do not put on
 - Computer name, IP and MAC address, serial number, maker, model, Windows version, processor and memory modules
 - Size, free space and health of the disks. Health comes from Windows. A hardware RAID controller often hides it.
 - Memory and processor use, averaged over five minutes, and time since the last start
+- Disk temperature and wear, where the disk tells them
+- Whether an antivirus and the firewall are on, and whether the antivirus is up to date
+- Missing security updates, the last search for updates, and whether a restart is needed
+- Services that should run but are stopped
+- Unexpected restarts in the last 7 days, and disk and hardware errors that Windows logged in the last 24 hours
+- Installed programs with version and maker, and Windows services with their file. They are sent when they change, and once a day.
 - That the computer is being switched off or going to sleep, so the console can tell this from a lost connection
 
-It does not read files, user names, installed programs, browsing or anything on the screen.
+Apart from the readings, which go with every report, these are read every 15 minutes, and missing updates every 6 hours.
+
+It does not read the contents of files, browsing or anything on the screen. The path of a program that one user installed can hold that user's name.
+
+## What it cannot see
+
+- Programs that run without being installed, and apps from the Microsoft Store
+- Processor temperature. Windows has no reliable way to read it.
+- On Windows Server, whether an antivirus other than Microsoft Defender is up to date
+- A new program that was already there at the first report. The first list of each computer is the starting point.
 
 ## Security
 
