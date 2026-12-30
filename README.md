@@ -9,6 +9,7 @@ One online console for hotel chains with several branches and for standalone hot
 - **Assets and VLANs**, with import from the offline console (version 3.7).
 - **Monitored devices** and an [API for agents and collectors](docs/agent-api.md). The [agent](agent/README.md) runs on PCs and servers. The collector for printers, switches and other devices is not built yet.
 - **Alerts** on the overview for full or failing disks, high memory use and lost connections.
+- **Alert settings for each hotel:** which alerts are on, their limits and level, and who gets [high alerts by email](docs/alert-emails.md).
 - **Audit log** of every change.
 
 Not online yet: disposal, projects, contracts, purchases, consumables, cases, access, IP and phone records, lines, roster, vault, reports, spreadsheet export, automatic asset tag numbers. Keep using the offline console for these.
@@ -17,7 +18,7 @@ Not online yet: disposal, projects, contracts, purchases, consumables, cases, ac
 | --- | --- |
 | Platform administrator | Create and suspend organisations, reset their administrators' passwords. Sees no hotel records. |
 | Administrator | Everything in the organisation, in every branch |
-| Manager | Edit, delete, import and manage agent keys in their branches |
+| Manager | Edit, delete, import, manage agent keys and alert settings in their branches |
 | Technician | Add and edit records in their branches |
 | Viewer | Read their branches |
 

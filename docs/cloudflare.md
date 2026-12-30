@@ -27,6 +27,8 @@ These are the prices for US East in December 2026, before tax. Other regions dif
 
 The database tables are created and updated on the first request after a new version goes live.
 
+9. **Alert emails.** Optional: follow [alert-emails.md](alert-emails.md). It needs a domain in your Cloudflare account.
+
 ## Check after the first start
 
 - Open `/healthz` on the address. It answers `{"ok":true}` when the database can be reached. If not, check the ID in step 4.
@@ -37,5 +39,6 @@ The database tables are created and updated on the first request after a new ver
 ```sh
 export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgres://user:password@localhost:5432/itops_test
 npx wrangler dev --port 8787
+curl 'http://localhost:8787/cdn-cgi/handler/scheduled'      # runs the alert emails, which otherwise happens every minute
 TEST_SERVER=http://localhost:8787 TEST_DATABASE_URL=$CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE node --test test/separation.test.js
 ```

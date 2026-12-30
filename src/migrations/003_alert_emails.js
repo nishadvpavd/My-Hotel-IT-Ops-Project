@@ -44,7 +44,7 @@ CREATE INDEX alert_emails_branch ON alert_emails (branch_id, id DESC);
 
 GRANT SELECT, INSERT, UPDATE ON alert_settings TO itops_tenant;
 GRANT SELECT, INSERT, UPDATE, DELETE ON emailed_alerts TO itops_tenant;
-GRANT SELECT, INSERT ON alert_emails TO itops_tenant;
+GRANT SELECT, INSERT, DELETE ON alert_emails TO itops_tenant;
 ALTER TABLE alert_settings ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant ON alert_settings TO itops_tenant USING (org_id = app_org() AND app_branch_ok(branch_id));
 ALTER TABLE emailed_alerts ENABLE ROW LEVEL SECURITY;

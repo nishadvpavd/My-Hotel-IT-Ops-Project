@@ -18,6 +18,10 @@ services:
     environment:
       DATABASE_URL: postgres://itops:${POSTGRES_PASSWORD}@db:5432/itops
       TRUST_PROXY: "1"
+      CONSOLE_URL: https://${DOMAIN}
+      ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_EMAIL_TOKEN: ${CLOUDFLARE_EMAIL_TOKEN:-}
   web:                       # gets and renews the HTTPS certificate for DOMAIN
     image: caddy:2-alpine
     restart: unless-stopped

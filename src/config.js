@@ -12,6 +12,15 @@ export const config = {
   clientAddressHeader: '',
   // Lets the first platform administrator be created in the browser. Stops working once one exists.
   setupCode: env.SETUP_CODE || '',
+  // Alert emails, through Cloudflare Email Service. See docs/alert-emails.md. The token is not used on Cloudflare itself.
+  mail: {
+    from: env.ALERT_EMAIL_FROM || '',
+    accountId: env.CLOUDFLARE_ACCOUNT_ID || '',
+    token: env.CLOUDFLARE_EMAIL_TOKEN || '',
+    apiUrl: 'https://api.cloudflare.com/client/v4',
+    consoleUrl: env.CONSOLE_URL || '',                                // put in the emails as a link
+    sample: false                                                     // the test copy: list the emails, send nothing
+  },
   sessionHours: 12,
   // How often agents are told to report, and how long without a report before a device is shown as silent.
   reportIntervalSeconds: 300,
