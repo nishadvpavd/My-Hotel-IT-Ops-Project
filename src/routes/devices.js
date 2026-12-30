@@ -2,15 +2,12 @@ import { Router } from 'express';
 import { pool, asTenant } from '../db.js';
 import { config } from '../config.js';
 import { hashToken } from '../secrets.js';
-import { tenant, readers, editors, audit, openBranch } from '../auth.js';
-import { insertAsset } from '../assets.js';
-import { deviceAlerts } from '../alerts.js';
+import { tenant, readers, editors, managers, audit, openBranch } from '../auth.js';
+import { insertAsset, RETIRED } from '../assets.js';
+import { deviceAlerts, PRINTER_ERRORS } from '../alerts.js';
+import { currentAlerts, DEVICES, DEVICE_FIELDS, DEVICE_STATUS, withNetwork } from '../current-alerts.js';
 import * as v from '../validate.js';
 
-/** online: heard from and reachable. unreachable: a collector could not reach it. silent: nothing has reported on it lately. off: the same, but its agent said that it was being switched off. */
-export const DEVICE_STATUS = `CASE WHEN d.last_report_at < now() - interval '${config.silentAfterSeconds} seconds'
-    THEN CASE WHEN d.inventory->>'powerState' IN ('shutdown', 'sleep') THEN 'off' ELSE 'silent' END
-  WHEN NOT d.reachable THEN 'unreachable' ELSE 'online' END`;
 const KINDS = { computer: 'Desktop', laptop: 'Laptop', server: 'Server', printer: 'Printer', switch: 'Network - Switch', firewall: 'Network - Firewall',
   'access-point': 'Network - AP', phone: 'IP Phone', ups: 'UPS', camera: 'CCTV', tv: 'Guest Room - IPTV', pos: 'PMS / POS', other: 'Other' };
 
@@ -20,23 +17,33 @@ export const devices = Router();
 devices.get('/devices', readers, async (req, res) => {
   const branchId = req.query.branchId ? v.uuid(req.query.branchId, 'Branch') : null;
   const rows = await tenant(req, async db => (await db.query(`
-    SELECT d.id, d.branch_id AS "branchId", b.name AS "branchName", d.uid, d.source, d.kind, d.hostname, host(d.ip) AS ip, d.mac, d.serial, d.manufacturer,
-      d.model, d.os, d.inventory, d.readings, ${DEVICE_STATUS} AS status, d.first_seen_at AS "firstSeenAt", d.last_report_at AS "lastReportAt",
-      d.last_reachable_at AS "lastReachableAt", d.asset_id AS "assetId", a.name AS "assetName", a.asset_tag AS "assetTag"
-    FROM devices d JOIN branches b ON b.id = d.branch_id LEFT JOIN assets a ON a.id = d.asset_id
-    WHERE b.active AND ($1::uuid IS NULL OR d.branch_id = $1)
+    SELECT ${DEVICE_FIELDS}, d.hostname, host(d.ip) AS ip, d.mac, d.serial, d.manufacturer, d.model, d.os, d.first_seen_at AS "firstSeenAt",
+      d.asset_id AS "assetId", s.name AS "assetName", s.asset_tag AS "assetTag"
+    FROM ${DEVICES} LEFT JOIN assets s ON s.id = d.asset_id
+    WHERE $1::uuid IS NULL OR d.branch_id = $1
     ORDER BY (${DEVICE_STATUS}) IN ('online', 'off'), b.name, lower(coalesce(d.hostname, d.uid)) LIMIT 2000`, [branchId])).rows);
-  res.json(rows.map(d => ({ ...d, alerts: deviceAlerts(d) })));
+  res.json(rows.map(withNetwork).map(({ unreachableMinutes, ...d }) => ({ ...d, alerts: deviceAlerts({ ...d, unreachableMinutes }) })));
 });
 
 /** Everything that is wrong now, the worst first. */
-devices.get('/alerts', readers, async (req, res) => {
-  const rows = await tenant(req, async db => (await db.query(`
-    SELECT d.id, d.branch_id AS "branchId", b.name AS "branchName", coalesce(d.hostname, d.uid) AS name, d.kind, d.readings, d.inventory,
-      ${DEVICE_STATUS} AS status, d.last_report_at AS "lastReportAt", d.last_reachable_at AS "lastReachableAt"
-    FROM devices d JOIN branches b ON b.id = d.branch_id WHERE b.active ORDER BY b.name, lower(coalesce(d.hostname, d.uid))`)).rows);
-  const alerts = rows.flatMap(({ readings, inventory, ...d }) => deviceAlerts({ ...d, readings, inventory }).map(a => ({ ...d, ...a })));
-  res.json(alerts.sort((a, b) => (a.level === 'warn') - (b.level === 'warn')));
+devices.get('/alerts', readers, async (req, res) => { res.json(await tenant(req, currentAlerts)); });
+
+/** The assets of a branch that a collector can check: everything in service that has an address. The browser makes a file of it. */
+devices.get('/device-list', managers, async (req, res) => {
+  const { rows } = await tenant(req, db => db.query(`SELECT id, name, category, type, host(ip) AS ip FROM assets
+    WHERE branch_id = $1 AND family(ip) = 4 AND type IN ('Hardware', 'Virtual') AND NOT status = ANY($2) ORDER BY ip, name`, [v.uuid(req.query.branchId, 'Branch'), [...RETIRED, 'In Stock', 'In Repair', 'Spare']]));
+  const kinds = new Map(Object.entries(KINDS).map(([kind, category]) => [category.toLowerCase(), kind]));
+  res.json(rows.map(a => ({ id: a.id, name: a.name, type: kinds.get(a.category.toLowerCase()) ?? (a.type === 'Virtual' ? 'server' : 'other'), ip: a.ip })));
+});
+
+/** For a device that is gone. One that is still reported on comes back with the next report. */
+devices.delete('/devices/:id', managers, async (req, res) => {
+  await tenant(req, async db => {
+    const { rows: [d] } = await db.query('DELETE FROM devices WHERE id = $1 RETURNING branch_id, coalesce(hostname, uid) AS name, uid', [v.uuid(req.params.id)]);
+    if (!d) throw v.notFound('The device');
+    await audit(db, req, 'Monitored device removed', d.name, { branchId: d.branch_id, uid: d.uid });
+  });
+  res.json({ ok: true });
 });
 
 /** Makes an asset record from what a monitored device reported. */
@@ -96,6 +103,12 @@ function readReadings(raw) {
   if (r.supplies !== undefined) out.supplies = items(r.supplies, 'readings.supplies').map(s => ({ name: v.text(s.name, 'Supply name', { required: true }), percent: percent(s.percent, 'Supply percent') }));
   if (r.uptimeSeconds !== undefined) out.uptimeSeconds = v.number(r.uptimeSeconds, 'uptimeSeconds');
   if (r.latencyMs !== undefined) out.latencyMs = v.number(r.latencyMs, 'latencyMs');
+  if (r.lossPercent !== undefined) out.lossPercent = percent(r.lossPercent, 'lossPercent');
+  if (r.dropsLastHour !== undefined) out.dropsLastHour = v.number(r.dropsLastHour, 'dropsLastHour', { whole: true });
+  if (r.printerErrors !== undefined) {
+    if (!Array.isArray(r.printerErrors) || r.printerErrors.length > 20) throw v.bad('readings.printerErrors must be a list.');
+    out.printerErrors = r.printerErrors.map(e => v.oneOf(e, Object.keys(PRINTER_ERRORS), 'A printer error'));
+  }
   return out;
 }
 
@@ -121,8 +134,8 @@ export async function receiveReport(req, res) {
   await asTenant({ orgId: org_id, branchIds: [branch_id] }, async db => {
     // Details that a report leaves out keep their last known value, for example while a device is unreachable.
     await db.query(`
-        INSERT INTO devices AS d (org_id, branch_id, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, last_reachable_at)
-        SELECT $1, $2, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, CASE WHEN reachable THEN now() END
+        INSERT INTO devices AS d (org_id, branch_id, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, last_reachable_at, unreachable_since)
+        SELECT $1, $2, uid, source, kind, hostname, ip, mac, serial, manufacturer, model, os, inventory, readings, reachable, CASE WHEN reachable THEN now() END, CASE WHEN NOT reachable THEN now() END
         FROM jsonb_populate_recordset(null::devices, $3) ORDER BY uid
         ON CONFLICT (branch_id, uid) DO UPDATE SET source = excluded.source,
           kind = CASE WHEN excluded.kind = 'other' THEN d.kind ELSE excluded.kind END,
@@ -130,9 +143,12 @@ export async function receiveReport(req, res) {
           serial = coalesce(excluded.serial, d.serial), manufacturer = coalesce(excluded.manufacturer, d.manufacturer),
           model = coalesce(excluded.model, d.model), os = coalesce(excluded.os, d.os),
           inventory = d.inventory || excluded.inventory, readings = d.readings || excluded.readings,
-          reachable = excluded.reachable, last_report_at = now(), last_reachable_at = coalesce(excluded.last_reachable_at, d.last_reachable_at)`,
+          reachable = excluded.reachable, unreachable_since = CASE WHEN NOT excluded.reachable THEN coalesce(d.unreachable_since, now()) END, last_report_at = now(), last_reachable_at = coalesce(excluded.last_reachable_at, d.last_reachable_at)`,
         [org_id, branch_id, JSON.stringify(rows)]);
-    // Match new devices to asset records by serial number, only where exactly one asset has it.
+    // A device list made by the console names the asset. Row-level security keeps this inside the branch.
+    await db.query(`UPDATE devices d SET asset_id = a.id FROM assets a
+      WHERE d.branch_id = $1 AND a.branch_id = $1 AND d.asset_id IS NULL AND d.uid = 'asset:' || a.id AND d.uid = ANY($2)`, [branch_id, rows.map(r => r.uid)]);
+    // Match other new devices to asset records by serial number, only where exactly one asset has it.
     await db.query(`UPDATE devices d SET asset_id = m.id
       FROM (SELECT lower(serial) AS s, (array_agg(id))[1] AS id FROM assets WHERE branch_id = $1 AND serial <> '' GROUP BY 1 HAVING count(*) = 1) m
       WHERE d.branch_id = $1 AND d.asset_id IS NULL AND lower(d.serial) = m.s AND d.uid = ANY($2)`, [branch_id, rows.map(r => r.uid)]);

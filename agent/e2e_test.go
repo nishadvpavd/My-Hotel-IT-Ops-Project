@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,7 +27,7 @@ func TestE2EInstall(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	got := make(chan device, 100)
+	got, checked := make(chan device, 100), make(chan report, 100)
 	refuse := false
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if refuse {
@@ -35,8 +36,12 @@ func TestE2EInstall(t *testing.T) {
 		}
 		var in report
 		json.NewDecoder(r.Body).Decode(&in)
-		got <- in.Devices[0]
-		w.Write([]byte(`{"accepted":1,"nextReportSeconds":60}`))
+		if in.Source == "collector" {
+			checked <- in
+		} else {
+			got <- in.Devices[0]
+		}
+		fmt.Fprintf(w, `{"accepted":%d,"nextReportSeconds":60}`, len(in.Devices))
 	}))
 	defer s.Close()
 	run := func(args ...string) (string, error) {
@@ -54,8 +59,21 @@ func TestE2EInstall(t *testing.T) {
 	}
 	refuse = false
 
-	for range 2 { // the second time replaces the first
-		if _, err := run("install", "--server", s.URL, "--key", testKey, "--fingerprint", fingerprint(s.Certificate())); err != nil {
+	list := filepath.Join(t.TempDir(), "itops-devices.csv")
+	os.WriteFile(list, []byte("name,type,ip\nThis computer,computer,127.0.0.1\nNobody,camera,192.0.2.1\n"), 0o600)
+	if out, err := run("check", list); err != nil || !strings.Contains(out, "This computer") {
+		t.Error("check", err)
+	}
+
+	for i := range 2 { // the second time replaces the first, and keeps the device list
+		args := []string{"install", "--server", s.URL, "--key", testKey, "--fingerprint", fingerprint(s.Certificate())}
+		if i == 0 {
+			args = append(args, "--devices", list, "--snmp-community", "hotel-read")
+		}
+		for len(checked) > 0 {
+			<-checked
+		}
+		if _, err := run(args...); err != nil {
 			t.Fatal(err)
 		}
 		check := <-got
@@ -72,6 +90,16 @@ func TestE2EInstall(t *testing.T) {
 		case <-time.After(3 * time.Minute):
 			t.Fatal("the service did not report")
 		}
+		select {
+		case r := <-checked:
+			raw, _ := json.Marshal(r)
+			t.Logf("the service sent %s", raw)
+			if d := r.Devices[0]; d.UID != "check:this computer" || !d.Reachable || d.Inventory["collector"] != check.UID {
+				t.Error("the device list was not checked correctly")
+			}
+		case <-time.After(time.Minute):
+			t.Fatal("no report on the device list")
+		}
 	}
 
 	if runtime.GOOS == "windows" {
@@ -83,10 +111,10 @@ func TestE2EInstall(t *testing.T) {
 	} else if i, err := os.Stat(configPath()); err != nil || i.Mode().Perm() != 0o600 {
 		t.Error("other users can read the settings", err)
 	}
-	if raw, _ := os.ReadFile(configPath()); runtime.GOOS == "windows" && strings.Contains(string(raw), "itops_") {
+	if raw, _ := os.ReadFile(configPath()); runtime.GOOS == "windows" && (strings.Contains(string(raw), "itops_") || strings.Contains(string(raw), "hotel-read")) {
 		t.Error("the key is stored as plain text")
 	}
-	if out, err := run("status"); err != nil || strings.Contains(out, testKey) || !strings.Contains(out, "itops_") {
+	if out, err := run("status"); err != nil || strings.Contains(out, testKey) || strings.Contains(out, "hotel-read") || !strings.Contains(out, "itops_") {
 		t.Error("status", err)
 	}
 	if _, err := run("uninstall"); err != nil {

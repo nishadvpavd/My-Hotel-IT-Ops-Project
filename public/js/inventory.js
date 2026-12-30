@@ -155,26 +155,60 @@ function vlanDialog(v) {
 /* ---------- monitored devices ---------- */
 const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'], off: ['', 'Switched off'] };
 const LEVEL = { crit: 'Critical', warn: 'Warning' };
+const usable = n => typeof n === 'number';
 const share = (used, total) => total ? Math.round(used / total * 100) : null;
-function readings({ disks = [], memory, supplies = [] }) {
+function readings({ disks = [], memory, supplies = [], latencyMs, lossPercent, dropsLastHour }, online) {
   const out = disks.filter(d => d.totalBytes && d.freeBytes !== null).map(d => `${d.name} ${share(d.totalBytes - d.freeBytes, d.totalBytes)}% full`);
   if (memory?.totalBytes && memory.usedBytes !== null) out.push(`RAM ${share(memory.usedBytes, memory.totalBytes)}% used`);
   supplies.filter(s => s.percent !== null).forEach(s => out.push(`${s.name} ${s.percent}% left`));
+  if (online && usable(latencyMs)) out.push(`Answers in ${latencyMs < 1 ? 'under 1' : Math.round(latencyMs)} ms`);
+  if (online && lossPercent > 0) out.push(`${lossPercent}% of checks lost`);
+  if (dropsLastHour > 0) out.push(`Connection lost ${dropsLastHour === 1 ? 'once' : `${dropsLastHour} times`} in the last hour`);
   return out.length ? out.map(x => html`<div>${x}</div>`) : '—';
 }
 export async function devices(page) {
   const rows = await api('GET', '/devices?' + new URLSearchParams({ branchId: state.branchId }));
-  show(page, html`${head('Monitored devices', 'The latest report from agents and network collectors.', html`<button class="btn" id="refresh">Refresh</button>`)}
+  show(page, html`${head('Monitored devices', 'The latest report from agents and network collectors.', html`${can.manage() && html`<button class="btn" id="list">Device list for a collector</button>`}<button class="btn" id="refresh">Refresh</button>`)}
     <div class="panel">${!rows.length ? html`<div class="empty">No device has reported yet. ${can.manage() && html`Create a key under <a href="#keys">Agent keys</a> for each agent or collector.`}</div>` : html`<div class="scroll"><table>
       <thead><tr><th>Device</th>${allBranches() && html`<th>Branch</th>`}<th>Status</th><th>Address</th><th>Readings</th><th>Last report</th><th>Asset record</th></tr></thead>
       <tbody>${rows.map(d => html`<tr><td><b>${d.hostname || d.uid}</b><div class="sub">${[d.kind, d.manufacturer, d.model].filter(Boolean).join(' · ')}</div><div class="sub">${d.os}</div></td>${allBranches() && html`<td>${d.branchName}</td>`}
         <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}${d.alerts.filter(a => a.code !== 'connection').map(a => html`<div>${pill(a.level, a.text)}</div>`)}</td>
-        <td class="mono">${d.ip || '—'}<div class="sub mono">${d.mac}</div></td><td>${readings(d.readings)}</td><td title="${fmtTime(d.lastReportAt)}">${ago(d.lastReportAt)}</td>
-        <td>${d.assetId ? html`${d.assetName}<div class="sub mono">${d.assetTag}</div>` : can.edit() ? html`<button class="btn small" data-add="${d.id}">Add to assets</button>` : 'None'}</td></tr>`)}</tbody></table></div>`}</div>`);
+        <td class="mono">${d.ip || '—'}<div class="sub mono">${d.mac}</div></td><td>${readings(d.readings, d.status === 'online')}</td><td title="${fmtTime(d.lastReportAt)}">${ago(d.lastReportAt)}</td>
+        <td>${d.assetId ? html`${d.assetName}<div class="sub mono">${d.assetTag}</div>` : can.edit() ? html`<button class="btn small" data-add="${d.id}">Add to assets</button>` : 'None'}
+          ${can.manage() && d.status !== 'online' && html`<div><button class="btn small" data-remove="${d.id}">Remove</button></div>`}</td></tr>`)}</tbody></table></div>`}</div>`);
   $('#refresh', page).addEventListener('click', route);
+  $('#list', page)?.addEventListener('click', listDialog);
+  for (const b of page.querySelectorAll('[data-remove]')) b.addEventListener('click', async () => {
+    if (!confirm('Remove this device from monitoring? Its asset record stays. If an agent or collector still reports on it, it comes back.')) return;
+    b.disabled = true;
+    try { await api('DELETE', '/devices/' + b.dataset.remove); toast('Device removed'); route(); } catch (e) { b.disabled = false; toast(e.message); }
+  });
   for (const b of page.querySelectorAll('[data-add]')) b.addEventListener('click', async () => {
     b.disabled = true;
     try { await api('POST', `/devices/${b.dataset.add}/asset`, {}); toast('Asset added'); route(); } catch (e) { b.disabled = false; toast(e.message); }
+  });
+}
+
+/** Makes the file that tells a collector what to check. */
+function listDialog() {
+  dialog({
+    title: 'Device list for a collector', submit: 'Download',
+    body: html`<div class="stack"><p>A collector is the monitoring agent on one PC or server in the branch that is always on. It checks the connection of printers, switches, access points, phones, cameras and other devices, and reads printer toner.</p>
+      <p>The list holds the assets in service that have an IP address. You can add or remove lines in Excel. Put it in the same folder as itops-agent.exe on that PC and open the program.</p>
+      <div class="grid">${branchField()}</div></div>`,
+    send: async f => {
+      const { branchId } = withBranch(f), rows = await api('GET', '/device-list?' + new URLSearchParams({ branchId }));
+      if (!rows.length) throw new Error('No asset of this branch has an IP address yet. Add the addresses under Assets first.');
+      // A name that starts like a formula would be run by Excel.
+      const cell = x => `"${String(x).replace(/^[=+\-@\s]+/, '').replaceAll('"', '""')}"`;
+      const text = ['id,name,type,ip,port', ...rows.map(r => [r.id, r.name.slice(0, 90), r.type, r.ip, ''].map(cell).join(','))].join('\r\n') + '\r\n';
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/csv' }));
+      link.download = `itops-devices-${state.branches.find(b => b.id === branchId).code.toLowerCase()}.csv`;
+      link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      return rows.length;
+    },
+    done: n => toast(n === 1 ? '1 device in the list' : `${n} devices in the list`)
   });
 }
 

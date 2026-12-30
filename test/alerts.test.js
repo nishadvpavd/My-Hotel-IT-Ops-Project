@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceAlerts } from '../src/alerts.js';
+import { allAlerts, deviceAlerts, LIMITS } from '../src/alerts.js';
 
 const disk = (free, health, name = 'C:') => ({ name, totalBytes: 1000, freeBytes: free, health });
 const see = d => deviceAlerts({ kind: 'computer', status: 'online', readings: {}, inventory: {}, ...d }).map(a => `${a.level} ${a.code}`);
@@ -25,4 +25,59 @@ test('lost contact is told apart from switched off', () => {
   assert.deepEqual(see({ status: 'off', readings: full }), []);
   assert.deepEqual(see({ status: 'off', kind: 'server' }), ['warn connection']);
   assert.deepEqual(see({ status: 'unreachable', kind: 'printer' }), ['crit connection']);
+});
+
+test('printers and connections of checked devices', () => {
+  const net = d => see({ kind: 'printer', source: 'collector', ...d });
+  const toner = (...percents) => ({ supplies: percents.map((percent, i) => ({ name: 'Toner ' + i, percent })) });
+  assert.deepEqual(net({ readings: toner(11, null) }), []);
+  assert.deepEqual(net({ readings: toner(10, 3, 0) }), ['warn supply', 'warn supply', 'warn supply']);
+  assert.deepEqual(net({ readings: { ...toner(null), printerErrors: ['lowToner', 'jammed'] } }), ['warn printer', 'warn printer']);
+  assert.deepEqual(net({ readings: { ...toner(5), printerErrors: ['lowToner'] } }), ['warn supply']);
+  assert.deepEqual(net({ readings: { lossPercent: 19, dropsLastHour: 2 } }), []);
+  assert.deepEqual(net({ readings: { lossPercent: 20, dropsLastHour: 2 } }), ['warn unstable']);
+  assert.deepEqual(net({ readings: { lossPercent: 50, dropsLastHour: 3 } }), ['warn unstable']);
+  assert.deepEqual(net({ status: 'unreachable', lastReachableAt: 'x', readings: { lossPercent: 50, dropsLastHour: 9, printerErrors: ['jammed'] } }), ['crit connection']);
+  assert.deepEqual(net({ status: 'unreachable', lastReachableAt: null }), ['warn connection']);
+  assert.deepEqual(see({ status: 'unreachable', kind: 'laptop', source: 'collector', lastReachableAt: 'x' }), ['warn connection']);
+  assert.deepEqual(see({ status: 'silent', kind: 'server', onNetwork: true }), ['warn connection']);
+  assert.deepEqual(see({ status: 'silent', kind: 'server', onNetwork: false }), ['crit connection']);
+});
+
+test('each hotel can have its own limits, and a problem keeps its key', () => {
+  const d = { kind: 'printer', source: 'collector', status: 'online', lastReachableAt: 'x', readings: { supplies: [{ name: 'Black', percent: 15 }] } };
+  assert.deepEqual(deviceAlerts(d), []);
+  assert.deepEqual(deviceAlerts(d, { ...LIMITS, supplyWarn: 20 }).map(a => a.key), ['supply:Black']);
+  const down = { ...d, readings: {}, status: 'unreachable', unreachableMinutes: 4 };
+  assert.equal(deviceAlerts(down).length, 1);
+  assert.equal(deviceAlerts(down, { ...LIMITS, offlineMinutes: 5 }).length, 0);
+  const rows = ['A', 'B'].map(b => ({ ...d, id: b, uid: b, branchId: b, name: b }));
+  assert.deepEqual(allAlerts(rows, b => b === 'B' ? { ...LIMITS, supplyWarn: 20 } : LIMITS).map(a => a.name), ['B']);
+});
+
+test('one cause gives one alert', () => {
+  let n = 0;
+  const agent = (uid, status, more) => ({ id: ++n, uid, name: uid, branchId: 'B', branchName: 'Beach', source: 'agent', kind: 'computer', status, inventory: {}, readings: {}, lastReachableAt: 'x', lastReportAt: '2026-01-01', ...more });
+  const dev = (status, more) => agent('d' + n, status, { source: 'collector', kind: 'switch', inventory: { collector: 'C' }, ...more });
+  const all = list => allAlerts(list).map(a => `${a.level} ${a.name} ${a.code}`);
+  const on = agent('PC', 'online');
+  // The collector is switched off, or lost: its devices are not reported one by one.
+  assert.deepEqual(all([agent('C', 'off'), dev('silent'), dev('silent'), on]), ['crit C collector']);
+  assert.deepEqual(all([agent('C', 'off'), dev('silent'), dev('silent')]), ['crit C collector']);
+  assert.deepEqual(all([agent('C', 'silent'), dev('silent'), dev('silent'), on]), ['crit C collector']);
+  assert.deepEqual(all([agent('C', 'off'), agent('PC', 'off')]), []);
+  // The whole branch.
+  assert.deepEqual(all([agent('C', 'silent'), dev('silent'), dev('silent'), agent('PC', 'off')]), ['crit Beach branch']);
+  assert.deepEqual(all([agent('A', 'silent'), agent('PC', 'silent'), { ...agent('Z', 'online'), branchId: 'Other' }]), ['crit Beach branch']);
+  assert.deepEqual(all([agent('A', 'silent'), agent('PC', 'off')]), ['warn A connection']);
+  // Everything behind the collector is down, or only some of it.
+  assert.deepEqual(all([agent('C', 'online'), dev('unreachable'), dev('unreachable'), dev('unreachable')]), ['crit C collector']);
+  assert.equal(all([agent('C', 'online'), dev('unreachable'), dev('unreachable'), dev('online')]).length, 2);
+  assert.equal(all([agent('C', 'online'), dev('unreachable'), dev('unreachable')]).length, 2);
+  // A device that left the list, and one whose collector was removed.
+  assert.deepEqual(all([agent('C', 'online'), dev('silent', { name: 'old' }), dev('online')]), ['warn old connection']);
+  assert.deepEqual(all([dev('silent', { name: 'old' }), on]), ['warn old connection']);
+  // Other problems stay visible, and nothing internal is passed on.
+  const toner = { supplies: [{ name: 'Black', percent: 1 }] }, [a, b] = allAlerts([agent('C', 'silent'), dev('silent', { name: 'P', readings: toner }), on]);
+  assert.deepEqual([a.code, b.code, 'readings' in a, 'inventory' in b, 'uid' in b], ['collector', 'supply', false, false, false]);
 });

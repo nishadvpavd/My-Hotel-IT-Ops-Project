@@ -131,7 +131,7 @@ func TestConfigFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.UID = "agent:x"
+	cfg.UID, cfg.Community = "agent:x", "hotel-read"
 	if err := saveConfig(path, cfg); err != nil {
 		t.Fatal(err)
 	}

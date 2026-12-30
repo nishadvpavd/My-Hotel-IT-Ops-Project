@@ -2,5 +2,6 @@
 // Never change a migration that has been released. Add a new one.
 import base from './001_base.js';
 import signInFailures from './002_sign_in_failures.js';
+import unreachableSince from './004_unreachable_since.js';
 
-export const migrations = [['001_base', base], ['002_sign_in_failures', signInFailures]];
+export const migrations = [['001_base', base], ['002_sign_in_failures', signInFailures], ['004_unreachable_since', unreachableSince]];

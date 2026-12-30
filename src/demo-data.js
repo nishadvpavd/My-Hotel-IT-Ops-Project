@@ -28,7 +28,7 @@ function records(n) {
       { id: 'demo-21', type: 'Licence', name: 'Office licences', category: 'Software License', vendor: 'Example Software', seats: '25', seatsUsed: '22', status: 'Active', warrantyEnd: day(45) }
     ],
     devices: [
-      ['firewall', 1, 'firewall', ip(99, 1), true, {}], ['switch', 2, 'core-switch', ip(99, 2), true, {}],
+      ['firewall', 1, 'firewall', ip(99, 1), true, {}], ['switch', 2, 'core-switch', ip(99, 2), true, n === 3 ? { latencyMs: 41, lossPercent: 35, dropsLastHour: 1 } : { latencyMs: 0.6, lossPercent: 0, dropsLastHour: 0 }],
       ['server', 3, 'FILE-SRV', ip(10, 10), true, { disks: [{ name: 'C:', totalBytes: 5e11, freeBytes: n === 1 ? 3e10 : 2.2e11 }, { name: 'D:', totalBytes: 2e12, freeBytes: 9e11 }], memory: { totalBytes: 34e9, usedBytes: n === 2 ? 32e9 : 15e9 } }],
       ['computer', 4, 'FRONTDESK-1', ip(20, 21), true, { disks: [{ name: 'C:', totalBytes: 25e10, freeBytes: 12e10 }], memory: { totalBytes: 17e9, usedBytes: 9e9 } }],
       ['printer', 6, 'lobby-printer', ip(20, 40), n !== 3, { supplies: [{ name: 'Black toner', percent: n === 1 ? 7 : 64 }] }],

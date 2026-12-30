@@ -1,6 +1,7 @@
 // The monitoring agent of the Hotel IT Operations Console. It runs as a service on a PC or
 // server and reports that computer's details, disks, memory and processor to the console.
-// It only sends. It accepts no connections and runs no commands from the console.
+// On one computer in each branch it can also check the devices that cannot run an agent.
+// It accepts no connections and runs no commands from the console.
 package main
 
 import (
@@ -24,9 +25,13 @@ const usage = `Monitoring agent of the Hotel IT Operations Console, version %s
 
   itops-agent install --server https://console.example.com --key itops_...
               [--kind computer|laptop|server|pos] [--fingerprint ...]
+              [--devices list.csv] [--snmp-community ...]
   itops-agent uninstall
   itops-agent status      show the settings and send a report now
   itops-agent show        print what would be sent, and send nothing
+  itops-agent check [list.csv]    try the devices in the list now, and send nothing
+  itops-agent devices list.csv    check the devices in this list from now on
+  itops-agent devices off         stop checking other devices
 
 On Windows you can also open the program and answer its questions.
 `
@@ -56,11 +61,46 @@ func command(name string, args []string) error {
 		key := f.String("key", "", "agent key of this branch")
 		kind := f.String("kind", "", "computer, laptop, server or pos, if the automatic choice is wrong")
 		print := f.String("fingerprint", "", "certificate fingerprint of a console inside the local network")
+		devices := f.String("devices", "", "list of other devices that this computer checks")
+		community := f.String("snmp-community", "", "read community of printers and switches, if it is not public")
 		f.Parse(args)
 		if f.NArg() > 0 || *server == "" || *key == "" {
 			return errors.New("give both --server and --key")
 		}
-		return install(*server, *key, *kind, *print)
+		return install(options{*server, *key, *kind, *print, *devices, *community})
+	case "check":
+		community, path := "", listPath()
+		if cfg, err := loadConfig(configPath()); err == nil {
+			community = cfg.Community
+		}
+		if len(args) > 0 {
+			path = args[0]
+		}
+		list, _, err := readList(path)
+		if err != nil {
+			return fmt.Errorf("cannot use the device list: %w", err)
+		}
+		fmt.Printf("Checking %d devices. This can take a minute.\n", len(list))
+		checkNow(os.Stdout, list, community)
+		return nil
+	case "devices":
+		if len(args) != 1 {
+			return errors.New("give the file with the device list, or off")
+		}
+		if err := requireAdmin(); err != nil {
+			return err
+		}
+		if _, err := loadConfig(configPath()); err != nil {
+			return errors.New("install the agent on this computer first")
+		}
+		if args[0] == "off" {
+			if err := os.Remove(listPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			fmt.Println("This computer no longer checks other devices. Remove them in the console under Monitored devices.")
+			return nil
+		}
+		return useList(args[0])
 	case "uninstall":
 		if err := requireAdmin(); err != nil {
 			return err
@@ -117,17 +157,40 @@ func tryOnce(cfg config) error {
 	return nil
 }
 
+func useList(path string) error {
+	list, raw, err := readList(path)
+	if err != nil {
+		return fmt.Errorf("cannot use the device list: %w", err)
+	}
+	if err := saveList(raw); err != nil {
+		return err
+	}
+	fmt.Printf("This computer checks %d devices. They appear in the console within a few minutes.\n", len(list))
+	return nil
+}
+
+type options struct{ server, key, kind, print, devices, community string }
+
 // install checks the address and key with a real report first, so a typing mistake shows now and not as silence later.
-func install(server, key, kind, print string) error {
-	cfg, err := newConfig(server, key, kind, print)
+func install(o options) error {
+	cfg, err := newConfig(o.server, o.key, o.kind, o.print)
 	if err != nil {
 		return err
+	}
+	cfg.Community = strings.TrimSpace(o.community)
+	if o.devices != "" {
+		if _, _, err := readList(o.devices); err != nil {
+			return fmt.Errorf("cannot use the device list: %w", err)
+		}
 	}
 	if err := requireAdmin(); err != nil {
 		return err
 	}
 	if old, err := loadConfig(configPath()); err == nil {
 		cfg.UID = old.UID
+		if cfg.Community == "" {
+			cfg.Community = old.Community
+		}
 	}
 	if _, err := deviceUID(cfg); err != nil {
 		cfg.UID = randomUID()
@@ -143,6 +206,11 @@ func install(server, key, kind, print string) error {
 	}
 	if err := saveConfig(configPath(), cfg); err != nil {
 		return err
+	}
+	if o.devices != "" { // without a new list, the one from before stays in use
+		if err := useList(o.devices); err != nil {
+			return err
+		}
 	}
 	if err := copySelf(programPath()); err != nil {
 		return fmt.Errorf("cannot copy the program: %w", err)
@@ -197,6 +265,28 @@ func askAndInstall() {
 		return strings.TrimSpace(s)
 	}
 	fmt.Printf("Hotel IT Operations Console - monitoring agent %s\n\n", version)
+	list, community := "", ""
+	if path := listBeside(); path != "" {
+		if found, _, err := readList(path); err != nil {
+			fmt.Printf("%s cannot be used, so this PC will not check other devices: %v\n\n", path, err)
+		} else {
+			fmt.Printf("Found a list of %d devices: %s\n", len(found), path)
+			if strings.EqualFold(ask("Type yes if this PC should check them. It should be a PC that is always on: "), "yes") {
+				list = path
+				community = ask("SNMP read community of your printers and switches (press Enter for the usual one, public): ")
+			}
+			fmt.Println()
+		}
+	}
+	if _, err := loadConfig(configPath()); err == nil && list != "" && community == "" {
+		if strings.EqualFold(ask("The agent is already installed here. Type yes to change only the device list: "), "yes") {
+			if err := useList(list); err != nil {
+				fmt.Println("\nNot changed:", err)
+			}
+			ask("\nPress Enter to close.")
+			return
+		}
+	}
 	server, key := ask("Address of your console (for example https://console.example.com): "), ask("Agent key of this branch (right-click to paste): ")
 	fmt.Println("\nChecking…")
 	print := ""
@@ -210,10 +300,26 @@ func askAndInstall() {
 			}
 		}
 	}
-	if err := install(server, key, "", print); err != nil {
+	if err := install(options{server: server, key: key, print: print, devices: list, community: community}); err != nil {
 		fmt.Println("\nNot installed:", err)
 	}
 	ask("\nPress Enter to close.")
+}
+
+// listBeside finds a device list in the folder where the program was opened. Browsers add a number to a second download.
+func listBeside() string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	found, _ := filepath.Glob(filepath.Join(filepath.Dir(self), "itops-devices*.csv"))
+	newest, when := "", time.Time{}
+	for _, f := range found {
+		if s, err := os.Stat(f); err == nil && s.ModTime().After(when) {
+			newest, when = f, s.ModTime()
+		}
+	}
+	return newest
 }
 
 // inGroups makes a fingerprint easier to compare.
