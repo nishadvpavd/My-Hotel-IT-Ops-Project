@@ -26,6 +26,12 @@ const socket = new PGLiteSocketServer({ db: database, host: '127.0.0.1', port: d
 await socket.start();
 Object.assign(process.env, { DATABASE_URL: `postgres://postgres:postgres@127.0.0.1:${databasePort}/postgres`, DATABASE_CONNECTIONS: '1', INSECURE_COOKIES: '1' });
 
+// Real emails only if someone fills in email.txt. Otherwise the console lists what it would have sent.
+const mailFile = process.env.DEMO_MAIL_SETTINGS || fileURLToPath(new URL('../../../email.txt', import.meta.url));
+if (existsSync(mailFile)) process.loadEnvFile(mailFile);
+const { config } = await import('../config.js');
+config.mail.sample = true;
+
 const { startServer } = await import('../server.js');
 const { fillDemo, keepDemoDevicesOnline, DEMO_PASSWORD } = await import('../demo-data.js');
 const port = await freePort(8080);

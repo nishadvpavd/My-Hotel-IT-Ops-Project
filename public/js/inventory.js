@@ -17,7 +17,7 @@ export async function overview(page) {
   const [rows, alerts] = await Promise.all([api('GET', '/overview'), api('GET', '/alerts')]), sum = k => rows.reduce((t, r) => t + r[k], 0);
   const stat = (n, label, kind) => html`<div class="stat ${n ? kind : ''}"><b>${n.toLocaleString('en')}</b><span>${label}</span></div>`;
   show(page, html`${head('Overview', rows.length > 1 ? `${rows.length} branches you can see.` : rows[0]?.name ?? 'No branch yet.')}
-    <div class="stats">${stat(alerts.filter(a => a.level === 'crit').length, 'Critical alerts', 'crit')}${stat(alerts.filter(a => a.level === 'warn').length, 'Warnings', 'warn')}
+    <div class="stats">${stat(alerts.filter(a => a.level === 'crit').length, 'High alerts', 'crit')}${stat(alerts.filter(a => a.level === 'warn').length, 'Warnings', 'warn')}
       ${stat(sum('unreachable') + sum('silent'), 'Devices without connection', 'crit')}${stat(sum('online'), 'Devices online')}
       ${stat(sum('warrantySoon'), 'Warranties ending in 60 days', 'warn')}${stat(sum('assets'), 'Assets in service')}</div>
     ${sum('devices') > 0 && html`<div class="panel"><div class="panel-head"><h2>Alerts now</h2><span class="sub">Checked at ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}, updates every minute</span></div>
@@ -154,7 +154,7 @@ function vlanDialog(v) {
 
 /* ---------- monitored devices ---------- */
 const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'], off: ['', 'Switched off'] };
-const LEVEL = { crit: 'Critical', warn: 'Warning' };
+const LEVEL = { crit: 'High', warn: 'Warning' };
 const usable = n => typeof n === 'number';
 const share = (used, total) => total ? Math.round(used / total * 100) : null;
 function readings({ disks = [], memory, supplies = [], latencyMs, lossPercent, dropsLastHour }, online) {
@@ -175,7 +175,7 @@ export async function devices(page) {
     <div class="panel">${!rows.length ? html`<div class="empty">No device has reported yet. ${can.manage() && html`Create a key under <a href="#keys">Agent keys</a> for each agent or collector.`}</div>` : html`<div class="scroll"><table>
       <thead><tr><th>Device</th>${allBranches() && html`<th>Branch</th>`}<th>Status</th><th>Address</th><th>Readings</th><th>Last report</th><th>Asset record</th></tr></thead>
       <tbody>${rows.map(d => html`<tr data-abnormal="${d.alerts.length ? 1 : 0}"><td><button class="link" data-open="${d.id}">${d.hostname || d.uid}</button><div class="sub">${[d.kind, d.manufacturer, d.model].filter(Boolean).join(' · ')}</div><div class="sub">${d.os}</div></td>${allBranches() && html`<td>${d.branchName}</td>`}
-        <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}${d.alerts.filter(a => a.code !== 'connection').map(a => html`<div>${pill(a.level, a.text)}</div>`)}</td>
+        <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}${problems(d)}</td>
         <td class="mono">${d.ip || '—'}<div class="sub mono">${d.mac}</div></td><td>${readings(d.readings, d.status === 'online')}</td><td title="${fmtTime(d.lastReportAt)}">${ago(d.lastReportAt)}</td>
         <td>${d.assetId ? html`${d.assetName}<div class="sub mono">${d.assetTag}</div>` : can.edit() ? html`<button class="btn small" data-add="${d.id}">Add to assets</button>` : 'None'}
           ${can.manage() && d.status !== 'online' && html`<div><button class="btn small" data-remove="${d.id}">Remove</button></div>`}</td></tr>`)}</tbody></table></div>`}</div>`);
@@ -217,6 +217,10 @@ function listDialog() {
   });
 }
 
+const problems = d => {
+  const list = d.alerts.filter(a => a.code !== 'connection');
+  return html`${list.slice(0, 4).map(a => html`<div>${pill(a.level + ' long', a.text)}</div>`)}${list.length > 4 && html`<div class="sub">and ${list.length - 4} more</div>`}`;
+};
 const yes = (x, good, bad) => x === undefined || x === null ? 'Not known' : x ? good : bad;
 function condition({ system: s, uptimeSeconds, cpuPercent, disks = [] }) {
   const n = (x, unit) => x === undefined || x === null ? 'Not known' : `${x}${unit}`, list = x => !x ? 'Not known' : x.length ? x.join(', ') : 'None';
@@ -224,7 +228,7 @@ function condition({ system: s, uptimeSeconds, cpuPercent, disks = [] }) {
   return [['Processor', n(cpuPercent, '% busy')], ['Running for', uptimeSeconds ? `${Math.floor(uptimeSeconds / 86400)} days ${Math.floor(uptimeSeconds % 86400 / 3600)} hours` : 'Not known'],
     ['Disk health', disks.some(d => d.health) ? disks.filter(d => d.health).map(d => `${d.name} ${d.health}`).join(', ') : 'Not known'], ...(heat.length ? [['Disk temperature and wear', heat.join('; ')]] : []),
     ...(!s ? [] : [['Antivirus', s.antivirus ? `${s.antivirus.name}: ${s.antivirus.enabled ? 'on' : 'switched off'}${s.antivirus.enabled && s.antivirus.upToDate === false ? ', out of date' : ''}` : 'Not known'],
-      ['Firewall', yes(s.firewallOff && !s.firewallOff.length, 'On', `Off for ${s.firewallOff?.join(', ')}`)], ['Security updates missing', n(s.missingUpdates, '')], ['Last search for updates', n(s.updateCheckDays, ' days ago')],
+      ['Firewall', yes(s.firewallOff && !s.firewallOff.length, 'On', `Off for ${s.firewallOff?.join(', ')}`)], ['Security updates missing', n(s.missingUpdates, '')], ['Last search for updates', s.updateCheckDays === 0 ? 'Today' : n(s.updateCheckDays, ' days ago')],
       ['Restart needed', yes(s.restartPending, 'Yes', 'No')], ['Stopped services', list(s.stoppedServices)], ['Unexpected restarts, 7 days', n(s.unexpectedRestarts7d, '')],
       ['Disk errors, 24 hours', n(s.diskErrors24h, '')], ['Hardware errors, 24 hours', n(s.hardwareErrors24h, '')]])];
 }
@@ -233,10 +237,10 @@ async function deviceDetails(d) {
   const table = (kind, title, origin) => { const rows = software.filter(s => s.kind === kind);
     return rows.length > 0 && html`<details><summary>${title} (${rows.length})</summary><div class="scroll"><table><thead><tr><th>Name</th><th>Version</th><th>${origin}</th></tr></thead>
       <tbody>${rows.map(s => html`<tr><td>${s.name}${!s.baseline && html`<div class="sub">Since ${fmtTime(s.firstSeenAt)}</div>`}</td><td>${s.version || '—'}</td><td>${s.origin || '—'}</td></tr>`)}</tbody></table></div></details>`; };
-  dialog({ title: d.hostname || d.uid, submit: 'Close', cancel: '', body: html`<p class="sub">${[d.branchName, d.os, d.inventory.osVersion, d.manufacturer, d.model, d.serial].filter(Boolean).join(' · ')}</p>
+  dialog({ title: d.hostname || d.uid, submit: 'Close', cancel: '', body: html`<div class="stack"><p class="sub">${[d.branchName, d.os, d.inventory.osVersion, d.manufacturer, d.model, d.serial].filter(Boolean).join(' · ')}</p>
     ${d.alerts.length ? html`<ul class="plain">${d.alerts.map(a => html`<li>${pill(a.level, LEVEL[a.level])} ${a.text}</li>`)}</ul>` : html`<p>${pill('ok', 'Normal')} Nothing is wrong with this device.</p>`}
     ${d.source === 'agent' && html`<table><tbody>${condition(d.readings).map(([k, x]) => html`<tr><th>${k}</th><td>${x}</td></tr>`)}</tbody></table>`}
-    ${table('program', 'Programs', 'Maker')}${table('service', 'Windows services', 'File')}` });
+    ${table('program', 'Programs', 'Maker')}${table('service', 'Windows services', 'File')}</div>` });
 }
 
 /* ---------- new programs and services ---------- */

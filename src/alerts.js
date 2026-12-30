@@ -6,17 +6,17 @@ import { SYSTEM_RULES, systemFindings } from './system-alerts.js';
  * Every kind of alert. Each hotel can change each of them on the Alert settings page, which draws itself from this list.
  * normally: the level when the hotel leaves it at "Standard", in words.
  * wait: minutes that a device may be unreachable before it is an alert, on top of the minute and a half that the collector takes to be sure.
- * limits: only for rules with numbers. The default warning and high limit, and whether a value below or above them is bad.
+ * limits: only for rules with numbers. The default warning and high limit (null for never), and whether a value below or above them is bad.
  * Agents send memory use averaged over five minutes, so a short peak does not raise an alert.
  */
 export const RULES = {
   unreachable: { label: 'Device not reachable on the network', normally: 'high', wait: 0 },
   'computer-unreachable': { label: 'PC without an agent not reachable, or switched off', normally: 'warning', wait: 0 },
-  'connection-drops': { label: 'Connection keeps dropping', normally: 'warning', limits: { warn: 3, bad: 'above', unit: 'drops in an hour' } },
-  'connection-loss': { label: 'Unstable connection', normally: 'warning', limits: { warn: 20, bad: 'above', unit: '% of checks lost' } },
+  'connection-drops': { label: 'Connection keeps dropping', normally: 'by the limits', limits: { warn: 3, crit: null, bad: 'above', unit: 'drops in an hour' } },
+  'connection-loss': { label: 'Unstable connection', normally: 'by the limits', limits: { warn: 20, crit: null, bad: 'above', unit: '% of checks lost' } },
   'branch-lost': { label: 'No contact with the whole branch', normally: 'high' },
   'collector-lost': { label: 'The PC that checks other devices stopped', normally: 'high' },
-  toner: { label: 'Printer toner or other supply low', normally: 'warning', limits: { warn: 10, bad: 'below', unit: '% left' } },
+  toner: { label: 'Printer toner or other supply low', normally: 'by the limits', limits: { warn: 10, crit: null, bad: 'below', unit: '% left' } },
   'printer-error': { label: 'Printer needs attention, such as a paper jam', normally: 'warning' },
   'server-silent': { label: 'Server lost contact', normally: 'high' },
   'computer-silent': { label: 'PC or other device lost contact', normally: 'warning' },
@@ -45,7 +45,8 @@ export function applyRule(rules, rule, normalLevel) {
 
 /** The level of a number under a rule with limits, or null when it is fine. */
 export function levelOf(rules, rule, value) {
-  const { warn, crit } = rules[rule], bad = RULES[rule].limits.bad === 'below' ? limit => value < limit : limit => value >= limit;
+  const { warn, crit } = rules[rule], below = RULES[rule].limits.bad === 'below';
+  const bad = limit => limit !== null && (below ? value < limit : value >= limit);
   return bad(crit) ? 'crit' : bad(warn) ? 'warn' : null;
 }
 

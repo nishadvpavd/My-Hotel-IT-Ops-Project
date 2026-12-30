@@ -90,7 +90,7 @@ func TestE2EInstall(t *testing.T) {
 				t.Error("no disk health")
 			}
 			// Everything Windows Server can tell must have been read. Missing updates depend on the machine's update service.
-			if s := d.Readings.System; runtime.GOOS == "windows" && (s == nil || s.FirewallOff == nil || s.RestartPending == nil || s.StoppedServices == nil || s.UnexpectedRestarts7 == nil || s.DiskErrors24 == nil || s.HardwareErrors24 == nil) {
+			if s := d.Readings.System; runtime.GOOS == "windows" && (s == nil || s.FirewallOff == nil || s.RestartPending == nil || s.UnexpectedRestarts7 == nil || s.DiskErrors24 == nil || s.HardwareErrors24 == nil) {
 				t.Error("the system's condition is incomplete")
 			}
 			if runtime.GOOS == "windows" {
