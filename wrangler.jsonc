@@ -8,6 +8,9 @@
   // Runs the application near the database, because each request asks it several questions.
   "placement": { "mode": "smart" },
   "observability": { "enabled": true },
+  // Looks for new high alerts every minute and emails them.
+  "triggers": { "crons": ["* * * * *"] },
+  "send_email": [{ "name": "EMAIL" }],
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",

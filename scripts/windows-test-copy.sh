@@ -43,6 +43,13 @@ if not exist "node\node.exe" (
 "node\node.exe" "app\src\cli\demo.js" --network %*
 if "%~1"=="" pause
 CMD
+sed 's/$/\r/' > "$copy/email.txt" <<'TXT'
+# Optional: lets this test copy send real alert emails. READ ME explains it. Remove the # in front of the three lines and fill them in.
+# The token is like a password. Do not send this file to anyone after you fill it in.
+#ALERT_EMAIL_FROM=alerts@your-domain.com
+#CLOUDFLARE_ACCOUNT_ID=
+#CLOUDFLARE_EMAIL_TOKEN=
+TXT
 sed 's/$/\r/' > "$copy/READ ME.txt" <<'TXT'
 IT Operations Console - test copy
 
@@ -66,6 +73,12 @@ To test monitoring agents on other PCs in the same network:
   That PC then shows under Monitored devices.
   If it cannot connect, check that Windows Firewall on this PC allows port 8081 on private networks.
   Other PCs can only send reports, which are encrypted on the way. They cannot open the console.
+
+Alert emails:
+  In the console, open Alert settings, choose Edit for a hotel, and enter addresses and rules.
+  The test copy sends no emails. It lists what it would have sent, a minute or two later.
+  To send real ones, fill in email.txt with a sender address and a token from Cloudflare Email Service, and start again.
+  The sample hotels have made-up problems, so enter only your own address.
 
 The hotels and devices are made up. What you enter stays on this PC, in the "data" folder.
 It works only on this PC and its passwords are printed here, so do not keep real hotel records in it.

@@ -8,6 +8,7 @@ import { session } from './routes/session.js';
 import { platform } from './routes/platform.js';
 import { organisation } from './routes/organisation.js';
 import { inventory, importRoute } from './routes/inventory.js';
+import { alertSettings } from './routes/alert-settings.js';
 import { devices, requireAgentKey, receiveReport } from './routes/devices.js';
 
 const agentReport = [requireAgentKey, express.json({ limit: '2mb' }), needBody, receiveReport];
@@ -71,7 +72,7 @@ export function createApp({ staticDir } = {}) {
   });
   api.use(requirePasswordChanged);
   api.use('/platform', platform);
-  api.use(organisation, inventory, devices);
+  api.use(organisation, inventory, devices, alertSettings);
   api.use(() => { throw new AppError(404, 'There is nothing at this address.'); });
   app.use('/api', api);
 

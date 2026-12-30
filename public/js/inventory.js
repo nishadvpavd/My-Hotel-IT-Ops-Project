@@ -17,7 +17,7 @@ export async function overview(page) {
   const [rows, alerts] = await Promise.all([api('GET', '/overview'), api('GET', '/alerts')]), sum = k => rows.reduce((t, r) => t + r[k], 0);
   const stat = (n, label, kind) => html`<div class="stat ${n ? kind : ''}"><b>${n.toLocaleString('en')}</b><span>${label}</span></div>`;
   show(page, html`${head('Overview', rows.length > 1 ? `${rows.length} branches you can see.` : rows[0]?.name ?? 'No branch yet.')}
-    <div class="stats">${stat(alerts.filter(a => a.level === 'crit').length, 'Critical alerts', 'crit')}${stat(alerts.filter(a => a.level === 'warn').length, 'Warnings', 'warn')}
+    <div class="stats">${stat(alerts.filter(a => a.level === 'crit').length, 'High alerts', 'crit')}${stat(alerts.filter(a => a.level === 'warn').length, 'Warnings', 'warn')}
       ${stat(sum('unreachable') + sum('silent'), 'Devices without connection', 'crit')}${stat(sum('online'), 'Devices online')}
       ${stat(sum('warrantySoon'), 'Warranties ending in 60 days', 'warn')}${stat(sum('assets'), 'Assets in service')}</div>
     ${sum('devices') > 0 && html`<div class="panel"><div class="panel-head"><h2>Alerts now</h2><span class="sub">Checked at ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}, updates every minute</span></div>
@@ -154,7 +154,7 @@ function vlanDialog(v) {
 
 /* ---------- monitored devices ---------- */
 const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'], off: ['', 'Switched off'] };
-const LEVEL = { crit: 'Critical', warn: 'Warning' };
+const LEVEL = { crit: 'High', warn: 'Warning' };
 const share = (used, total) => total ? Math.round(used / total * 100) : null;
 function readings({ disks = [], memory, supplies = [] }) {
   const out = disks.filter(d => d.totalBytes && d.freeBytes !== null).map(d => `${d.name} ${share(d.totalBytes - d.freeBytes, d.totalBytes)}% full`);

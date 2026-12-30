@@ -5,7 +5,7 @@ import { SYSTEM_RULES, systemFindings } from './system-alerts.js';
 /**
  * Every kind of alert. Each hotel can change each of them on the Alert settings page, which draws itself from this list.
  * normally: the level when the hotel leaves it at "Standard", in words.
- * limits: only for rules with numbers. The default warning and high limit, and whether a value below or above them is bad.
+ * limits: only for rules with numbers. The default warning and high limit (null for never), and whether a value below or above them is bad.
  * Agents send memory use averaged over five minutes, so a short peak does not raise an alert.
  */
 export const RULES = {
@@ -37,7 +37,8 @@ export function applyRule(rules, rule, normalLevel) {
 
 /** The level of a number under a rule with limits, or null when it is fine. */
 export function levelOf(rules, rule, value) {
-  const { warn, crit } = rules[rule], bad = RULES[rule].limits.bad === 'below' ? limit => value < limit : limit => value >= limit;
+  const { warn, crit } = rules[rule], below = RULES[rule].limits.bad === 'below';
+  const bad = limit => limit !== null && (below ? value < limit : value >= limit);
   return bad(crit) ? 'crit' : bad(warn) ? 'warn' : null;
 }
 
