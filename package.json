@@ -20,6 +20,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",
     "@electric-sql/pglite-socket": "^0.3.5",
+    "selfsigned": "^5.5.0",
     "wrangler": "^4.177.0"
   }
 }

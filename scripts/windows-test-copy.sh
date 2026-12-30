@@ -14,7 +14,7 @@ cp -r "$root/src" "$root/public" "$root/package.json" "$root/package-lock.json" 
 rm -f "$copy/app/src/worker.js"                 # only for Cloudflare
 version() { node -p "require('$root/node_modules/$1/package.json').version"; }
 (cd "$copy/app" && npm pkg delete devDependencies && npm install --silent --ignore-scripts --no-audit --no-fund \
-  "@electric-sql/pglite@$(version @electric-sql/pglite)" "@electric-sql/pglite-socket@$(version @electric-sql/pglite-socket)")
+  "@electric-sql/pglite@$(version @electric-sql/pglite)" "@electric-sql/pglite-socket@$(version @electric-sql/pglite-socket)" "selfsigned@$(version selfsigned)")
 find "$copy/app/node_modules" -name '*.map' -delete
 curl -fsSL "https://nodejs.org/dist/$node_version/win-x64/node.exe" -o "$copy/node/node.exe"
 echo "$node_sha256  $copy/node/node.exe" | sha256sum -c -
@@ -31,6 +31,18 @@ if not exist "node\node.exe" (
 "node\node.exe" "app\src\cli\demo.js" %*
 if "%~1"=="" pause
 CMD
+sed 's/$/\r/' > "$copy/Start for agents on this network.cmd" <<'CMD'
+@echo off
+title IT Operations Console - test copy, open to agents on this network
+cd /d "%~dp0"
+if not exist "node\node.exe" (
+  echo Please extract the whole zip file first, then open Start again.
+  pause
+  exit /b 1
+)
+"node\node.exe" "app\src\cli\demo.js" --network %*
+if "%~1"=="" pause
+CMD
 sed 's/$/\r/' > "$copy/READ ME.txt" <<'TXT'
 IT Operations Console - test copy
 
@@ -44,6 +56,16 @@ Sign in with:
   Read only:         organisation ID SEAVIEW    user ID viewer
   Add more hotels:   organisation ID (empty)    user ID platform
   Password for all:  try-the-console
+
+To test monitoring agents on other PCs in the same network:
+  Open "Start for agents on this network" instead of Start. The black window shows the address
+  and fingerprint for the agent.
+  If Windows asks about the firewall, allow private networks only.
+  In the console, open Agent keys and create a key for a branch.
+  On the other PC, open itops-agent.exe, type the address and the key, and continue only if it shows the same fingerprint.
+  That PC then shows under Monitored devices.
+  If it cannot connect, check that Windows Firewall on this PC allows port 8081 on private networks.
+  Other PCs can only send reports, which are encrypted on the way. They cannot open the console.
 
 The hotels and devices are made up. What you enter stays on this PC, in the "data" folder.
 It works only on this PC and its passwords are printed here, so do not keep real hotel records in it.

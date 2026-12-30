@@ -1,6 +1,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, makeOrg, pool, setup, teardown } from './helpers.js';
+import { createAgentApp } from '../src/app.js';
 
 let org, A, B;
 before(async () => { await setup(); org = await makeOrg('REC', 'chain', ['A', 'B']); [A, B] = org.branches; });
@@ -116,6 +117,19 @@ test('agents report devices for their own branch only', async () => {
   await report([{ uid: 'prn-77', kind: 'printer', hostname: 'other' }], other);
   assert.equal((await list()).filter(d => d.uid === 'prn-77').length, 2);
   assert.equal((await one('prn-77')).branchId !== undefined, true);
+
+  // The local network address of the test copy takes reports and nothing else.
+  const door = createAgentApp().listen(0, '127.0.0.1');
+  await new Promise(r => door.once('listening', r));
+  const at = `http://127.0.0.1:${door.address().port}`;
+  const knock = (path, method, auth) => fetch(at + path, { method, headers: { Authorization: auth || '', 'Content-Type': 'application/json', Cookie: org.admin.cookie, 'X-ITOps': '1' },
+    body: method === 'POST' ? JSON.stringify({ source: 'agent', devices: [{ uid: 'lan-pc', kind: 'computer' }] }) : undefined }).then(r => r.status);
+  assert.equal(await knock('/api/agent/v1/report', 'POST', 'Bearer ' + key), 200);
+  assert.equal(await knock('/api/agent/v1/report', 'POST'), 401);
+  for (const path of ['/', '/api/me', '/api/assets', '/api/agent-keys']) assert.equal(await knock(path, 'GET'), 404, path);
+  assert.equal(await knock('/api/login', 'POST'), 404);
+  door.closeAllConnections(); door.close();
+  assert.equal((await one('lan-pc')).branchId, A);
 
   for (const wrong of [[{ kind: 'printer' }], [{ uid: 'x', kind: 'toaster' }], [{ uid: 'x', readings: { supplies: [{ name: 'T', percent: 400 }] } }], []]) assert.equal((await report(wrong)).status, 400);
   assert.equal((await report([printer], 'itops_' + 'x'.repeat(43))).status, 401);
