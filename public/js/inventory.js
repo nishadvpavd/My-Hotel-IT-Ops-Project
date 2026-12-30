@@ -1,0 +1,206 @@
+import { $, ago, api, area, dialog, field, fmtDate, fmtTime, html, options, pill, select, show, suggest, toast } from './ui.js';
+import { route, state } from './main.js';
+
+const CATEGORIES = ['Desktop', 'Laptop', 'Printer', 'Server', 'Network - Firewall', 'Network - Switch', 'Network - AP', 'IP Phone', 'Voice / CUCM', 'PMS / POS', 'Tablet', 'UPS', 'Peripheral', 'Guest Room - IPTV', 'Guest Room - Door Lock', 'Kiosk / Signage', 'CCTV', 'Software License', 'Other'];
+const STATUSES = ['Active', 'In Stock', 'In Repair', 'Spare', 'Retired', 'Disposed', 'Lost / Stolen'];
+const DEPARTMENTS = ['Front Office', 'F&B', 'Housekeeping', 'Engineering', 'Finance', 'Sales', 'HR', 'IT', 'Security', 'Banquet', 'Kitchen', 'Back Office', 'Server Room'];
+const TYPES = [['Hardware', 'Hardware'], ['Software', 'Applications & services'], ['Licence', 'Licences'], ['Virtual', 'Virtual servers']];
+const merge = (a, b) => [...new Set([...a, ...b])];
+const can = { edit: () => state.me.role !== 'viewer', manage: () => ['org_admin', 'manager'].includes(state.me.role) };
+const allBranches = () => state.branches.length > 1 && !state.branchId;
+const branchField = () => state.branches.length > 1 && select('Branch', 'branchId', [...(state.branchId ? [] : [['', 'Choose a branch']]), ...state.branches.map(b => [b.id, b.name])], state.branchId, { wide: true });
+const withBranch = f => { const branchId = f.branchId ?? state.branches[0]?.id; if (!branchId) throw new Error('Choose a branch.'); return { ...f, branchId }; };
+const head = (title, text, buttons) => html`<div class="head"><div><h1>${title}</h1><p>${text}</p></div><div class="actions">${buttons}</div></div>`;
+
+/* ---------- overview ---------- */
+export async function overview(page) {
+  const rows = await api('GET', '/overview'), sum = k => rows.reduce((t, r) => t + r[k], 0);
+  const stat = (n, label, kind) => html`<div class="stat ${n ? kind : ''}"><b>${n.toLocaleString('en')}</b><span>${label}</span></div>`;
+  show(page, html`${head('Overview', rows.length > 1 ? `${rows.length} branches you can see.` : rows[0]?.name ?? 'No branch yet.')}
+    <div class="stats">${stat(sum('unreachable'), 'Devices not reachable', 'crit')}${stat(sum('silent'), 'Devices not reporting', 'warn')}${stat(sum('online'), 'Devices online')}
+      ${stat(sum('warrantySoon'), 'Warranties ending in 60 days', 'warn')}${stat(sum('assets'), 'Assets in service')}</div>
+    <div class="panel"><div class="scroll"><table><thead><tr><th>Branch</th><th class="num">Assets</th><th class="num">VLANs</th><th class="num">Warranty ending</th><th class="num">Warranty ended</th><th>Monitored devices</th></tr></thead>
+    <tbody>${rows.map(r => html`<tr><td><button class="link" data-id="${r.id}">${r.name}</button><div class="sub">${[r.code, r.city].filter(Boolean).join(' · ')}</div></td>
+      <td class="num">${r.assets}</td><td class="num">${r.vlans}</td><td class="num">${r.warrantySoon}</td><td class="num">${r.warrantyEnded}</td>
+      <td>${!r.devices && html`<span class="sub">None yet</span>`} ${r.unreachable > 0 && pill('crit', `${r.unreachable} not reachable`)} ${r.silent > 0 && pill('warn', `${r.silent} not reporting`)} ${r.online > 0 && pill('ok', `${r.online} online`)}</td></tr>`)}</tbody></table></div></div>`);
+  for (const b of page.querySelectorAll('[data-id]')) b.addEventListener('click', () => {
+    state.branchId = b.dataset.id;
+    if ($('#branch-pick select')) $('#branch-pick select').value = b.dataset.id;
+    location.hash = 'assets';
+  });
+}
+
+/* ---------- assets ---------- */
+const view = { type: 'Hardware', q: '', category: '', status: '', page: 0 };
+const statusPill = s => pill({ Active: 'ok', 'In Repair': 'warn', 'Lost / Stolen': 'crit' }[s] || '', s);
+function warranty(d) {
+  if (!d) return '—';
+  const days = Math.round((new Date(d) - new Date(new Date().toDateString())) / 86400000);
+  return html`${fmtDate(d)} ${days < 0 ? pill('crit', 'Ended') : days <= 60 && pill('warn', `${days} days`)}`;
+}
+
+export async function assets(page) {
+  const choices = await api('GET', '/asset-choices');
+  const categories = merge(CATEGORIES, choices.category), statuses = merge(STATUSES, choices.status), departments = merge(DEPARTMENTS, choices.department);
+  if (!categories.includes(view.category)) view.category = '';
+  view.page = 0;
+  show(page, html`${head('IT assets', 'Hardware, software and licences.', can.edit() && html`<button class="btn primary" id="add">Add asset</button>`)}
+    <div class="tabs">${TYPES.map(([t, l]) => html`<button data-type="${t}" aria-pressed="${t === view.type}">${l}</button>`)}</div>
+    <div class="panel"><div class="panel-head"><div class="filters"><input type="search" placeholder="Search name, tag, serial, IP…" aria-label="Search assets" value="${view.q}">
+      <select id="cat" aria-label="Category">${options([['', 'All categories'], ...categories], view.category)}</select>
+      <select id="stat" aria-label="Status">${options([['', 'In service'], ['all', 'Every status'], ...statuses], view.status)}</select></div><span class="sub" id="count"></span></div><div id="list"></div></div>`);
+  let latest = 0;
+  const load = async () => {
+    const mine = ++latest;
+    const q = new URLSearchParams({ type: view.type, q: view.q, category: view.category, status: view.status, page: view.page, branchId: state.branchId });
+    let r;
+    try { r = await api('GET', '/assets?' + q); } catch (e) { if (mine === latest) show($('#list', page), html`<div class="error">${e.message}</div>`); return; }
+    if (mine !== latest) return;
+    if (!r.rows.length && view.page > 0) { view.page--; return load(); }
+    const hw = view.type === 'Hardware' || view.type === 'Virtual';
+    $('#count', page).textContent = r.total === 1 ? '1 record' : `${r.total.toLocaleString('en')} records`;
+    show($('#list', page), !r.rows.length ? html`<div class="empty">No assets match. ${can.manage() && 'You can add one, or bring in your records on the Import page.'}</div>` : html`
+      <div class="scroll"><table><thead><tr><th>Name</th>${allBranches() && html`<th>Branch</th>`}<th>Category</th>${hw ? html`<th>Serial no.</th><th>IP address</th><th>Location</th>` : html`<th>Vendor</th><th>Version</th>`}<th>Department</th><th>Status</th><th>${hw ? 'Warranty' : 'Renewal'}</th></tr></thead>
+      <tbody>${r.rows.map(a => html`<tr><td><button class="link" data-id="${a.id}">${a.name}</button><div class="sub mono">${a.assetTag}</div></td>${allBranches() && html`<td>${a.branchName}</td>`}
+        <td>${a.category}<div class="sub">${a.subcategory}</div></td>${hw ? html`<td class="mono">${a.serial || '—'}</td><td class="mono">${a.ip || '—'}${a.vlan && html`<div class="sub">VLAN ${a.vlan.vid}</div>`}</td><td>${a.location || '—'}${a.floor && html`<div class="sub">Floor ${a.floor}</div>`}</td>`
+          : html`<td>${a.vendor || '—'}</td><td>${a.version || '—'}</td>`}
+        <td>${a.department || '—'}</td><td>${statusPill(a.status)}</td><td>${warranty(a.warrantyEnd)}</td></tr>`)}</tbody></table></div>
+      ${r.total > r.pageSize && html`<div class="pager"><button class="btn small" data-go="-1" ${view.page === 0 && html`disabled`}>Previous</button><span>Page ${view.page + 1} of ${Math.ceil(r.total / r.pageSize)}</span><button class="btn small" data-go="1" ${(view.page + 1) * r.pageSize >= r.total && html`disabled`}>Next</button></div>`}`);
+    for (const b of page.querySelectorAll('[data-id]')) b.addEventListener('click', () => assetDialog(r.rows.find(a => a.id === b.dataset.id), { categories, statuses, departments }, load));
+    for (const b of page.querySelectorAll('[data-go]')) b.addEventListener('click', () => { view.page += +b.dataset.go; load(); });
+  };
+  const filter = (key, value) => { view[key] = value; view.page = 0; load(); };
+  let timer;
+  $('input[type=search]', page).addEventListener('input', e => { clearTimeout(timer); timer = setTimeout(() => filter('q', e.target.value.trim()), 250); });
+  $('#cat', page).addEventListener('change', e => filter('category', e.target.value));
+  $('#stat', page).addEventListener('change', e => filter('status', e.target.value));
+  for (const b of page.querySelectorAll('[data-type]')) b.addEventListener('click', () => {
+    for (const o of page.querySelectorAll('[data-type]')) o.setAttribute('aria-pressed', o === b);
+    filter('type', b.dataset.type);
+  });
+  $('#add', page)?.addEventListener('click', () => assetDialog(null, { categories, statuses, departments }, load));
+  await load();
+}
+
+function assetDialog(a, lists, reload) {
+  const x = a || { type: view.type, status: 'Active', category: '', qty: 1, specs: [] };
+  const only = (types, content) => html`<div data-types="${types}" class="grid wide">${content}</div>`;
+  const form = dialog({
+    title: a ? a.name : 'Add asset', submit: 'Save', danger: a && can.manage() && 'Delete',
+    body: html`${a && html`<p class="sub">${a.branchName} · last changed ${fmtTime(a.updatedAt)}</p><br>`}<div class="grid">${!a && branchField()}
+      ${field('Name', 'name', x.name, { wide: true, required: true })}
+      ${select('Section', 'type', TYPES, x.type)}${select('Status', 'status', merge(lists.statuses, [x.status]), x.status)}
+      ${field('Category', 'category', x.category, { list: 'cats' })}${field('Sub-category', 'subcategory', x.subcategory)}
+      ${field('Department', 'department', x.department, { list: 'depts' })}${field('Assigned to', 'assignedTo', x.assignedTo)}
+      ${only('Hardware Virtual', html`${field('IP address', 'ip', x.ip, { placeholder: '10.10.20.21' })}${field('Location', 'location', x.location)}`)}
+      ${only('Hardware', html`${field('Asset tag', 'assetTag', x.assetTag)}${field('Serial no.', 'serial', x.serial)}${field('Manufacturer', 'manufacturer', x.manufacturer)}${field('Model', 'model', x.model)}
+        ${field('Floor', 'floor', x.floor)}${field('Quantity', 'qty', x.qty, { type: 'number', min: 1 })}`)}
+      ${only('Hardware Virtual', html`${field('Operating system', 'os', x.os)}${field('CPU cores', 'vcpu', x.vcpu)}${field('RAM (GB)', 'ramGb', x.ramGb)}${field('Storage (GB)', 'diskGb', x.diskGb)}`)}
+      ${only('Software Licence', html`${field('Vendor', 'vendor', x.vendor)}${field('Version', 'version', x.version)}${field('Seats', 'seats', x.seats)}${field('Seats in use', 'seatsUsed', x.seatsUsed)}`)}
+      ${field('Purchase date', 'purchaseDate', x.purchaseDate, { type: 'date' })}${field('Warranty / renewal date', 'warrantyEnd', x.warrantyEnd, { type: 'date' })}
+      ${field('End of vendor support', 'eosDate', x.eosDate, { type: 'date' })}${field('Cost', 'cost', x.cost, { type: 'number', min: 0, step: 'any' })}${field('PO / invoice no.', 'poNumber', x.poNumber)}
+      ${area('Notes', 'notes', x.notes)}
+      ${x.specs.length > 0 && html`<div class="wide"><span class="sub">Specifications from the old console</span><ul class="plain">${x.specs.map(s => html`<li>${s.k}: ${s.v}</li>`)}</ul></div>`}</div>
+      ${suggest('cats', lists.categories)}${suggest('depts', lists.departments)}`,
+    send: f => a ? api('PATCH', '/assets/' + a.id, { ...f, recordVersion: a.recordVersion }) : api('POST', '/assets', withBranch(f)),
+    done: () => { toast(a ? 'Asset saved' : 'Asset added'); return reload(); },
+    onDanger: async () => {
+      if (!confirm(`Delete "${a.name}"? For equipment that left service, set its status to Retired or Disposed instead.`)) return false;
+      await api('DELETE', '/assets/' + a.id); toast('Asset deleted'); reload();
+    }
+  });
+  // Fields of other sections are hidden but still sent, so changing the section never loses what was recorded.
+  const sections = () => { for (const el of form.querySelectorAll('[data-types]')) el.hidden = !el.dataset.types.split(' ').includes(form.elements.type.value); };
+  form.elements.type.addEventListener('change', sections); sections();
+  if (!can.edit()) readOnly(form);
+}
+function readOnly(form) {
+  for (const el of form.querySelectorAll('input,select,textarea')) el.disabled = true;
+  $('[type=submit]', form).remove(); $('[data-cancel]', form).textContent = 'Close';
+}
+
+/* ---------- VLANs ---------- */
+export async function vlans(page) {
+  const rows = await api('GET', '/vlans?' + new URLSearchParams({ branchId: state.branchId }));
+  show(page, html`${head('VLAN map', 'Network segments per branch. Subnets are checked for overlaps.', can.edit() && html`<button class="btn primary" id="add">Add VLAN</button>`)}
+    ${!rows.length ? html`<div class="panel empty">No VLANs recorded yet.</div>` : html`<div class="vlans">${rows.map(v => html`<div class="vlan"><span class="pill">VLAN ${v.vid}</span><h3>${v.name}</h3>
+      ${allBranches() && html`<span class="sub">${v.branchName}</span>`}<span class="mono">${v.subnet || 'No subnet'}</span>${v.overlaps.length > 0 && pill('crit', `Overlaps VLAN ${v.overlaps.join(', ')}`)}
+      <p class="sub">${v.notes}</p><span class="sub">${v.assets === 1 ? '1 asset' : `${v.assets} assets`} in this subnet</span>${can.edit() && html`<div class="actions"><button class="btn small" data-id="${v.id}">Edit</button></div>`}</div>`)}</div>`}`);
+  $('#add', page)?.addEventListener('click', () => vlanDialog(null));
+  for (const b of page.querySelectorAll('[data-id]')) b.addEventListener('click', () => vlanDialog(rows.find(v => v.id === b.dataset.id)));
+}
+function vlanDialog(v) {
+  dialog({
+    title: v ? `VLAN ${v.vid}` : 'Add VLAN', danger: v && can.manage() && 'Delete',
+    body: html`<div class="grid">${!v && branchField()}${field('VLAN ID', 'vid', v?.vid, { type: 'number', min: 1, max: 4094, required: true })}${field('Subnet', 'subnet', v?.subnet, { placeholder: '10.10.20.0/24' })}
+      ${field('Name / purpose', 'name', v?.name, { wide: true, required: true })}${area('Notes', 'notes', v?.notes)}</div>`,
+    send: async f => {
+      const save = extra => v ? api('PUT', '/vlans/' + v.id, { ...f, ...extra, recordVersion: v.recordVersion }) : api('POST', '/vlans', { ...withBranch(f), ...extra });
+      try { return await save(); }
+      catch (e) { if (e.code !== 'confirm') throw e; return confirm(`${e.message}\n\nSave anyway?`) ? save({ confirmed: true }) : false; }
+    },
+    done: () => { toast('VLAN saved'); return route(); },
+    onDanger: async () => { if (!confirm(`Delete VLAN ${v.vid} "${v.name}"?`)) return false; await api('DELETE', '/vlans/' + v.id); toast('VLAN deleted'); route(); }
+  });
+}
+
+/* ---------- monitored devices ---------- */
+const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'] };
+const share = (used, total) => total ? Math.round(used / total * 100) : null;
+function readings({ disks = [], memory, supplies = [] }) {
+  const out = disks.filter(d => d.totalBytes && d.freeBytes !== null).map(d => `${d.name} ${share(d.totalBytes - d.freeBytes, d.totalBytes)}% full`);
+  if (memory?.totalBytes && memory.usedBytes !== null) out.push(`RAM ${share(memory.usedBytes, memory.totalBytes)}% used`);
+  supplies.filter(s => s.percent !== null).forEach(s => out.push(`${s.name} ${s.percent}% left`));
+  return out.length ? out.map(x => html`<div>${x}</div>`) : '—';
+}
+export async function devices(page) {
+  const rows = await api('GET', '/devices?' + new URLSearchParams({ branchId: state.branchId }));
+  show(page, html`${head('Monitored devices', 'The latest report from agents and network collectors.', html`<button class="btn" id="refresh">Refresh</button>`)}
+    <div class="panel">${!rows.length ? html`<div class="empty">No device has reported yet. ${can.manage() && html`Create a key under <a href="#keys">Agent keys</a> for each agent or collector.`}</div>` : html`<div class="scroll"><table>
+      <thead><tr><th>Device</th>${allBranches() && html`<th>Branch</th>`}<th>Status</th><th>Address</th><th>Readings</th><th>Last report</th><th>Asset record</th></tr></thead>
+      <tbody>${rows.map(d => html`<tr><td><b>${d.hostname || d.uid}</b><div class="sub">${[d.kind, d.manufacturer, d.model].filter(Boolean).join(' · ')}</div><div class="sub">${d.os}</div></td>${allBranches() && html`<td>${d.branchName}</td>`}
+        <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}</td>
+        <td class="mono">${d.ip || '—'}<div class="sub mono">${d.mac}</div></td><td>${readings(d.readings)}</td><td title="${fmtTime(d.lastReportAt)}">${ago(d.lastReportAt)}</td>
+        <td>${d.assetId ? html`${d.assetName}<div class="sub mono">${d.assetTag}</div>` : can.edit() ? html`<button class="btn small" data-add="${d.id}">Add to assets</button>` : 'None'}</td></tr>`)}</tbody></table></div>`}</div>`);
+  $('#refresh', page).addEventListener('click', route);
+  for (const b of page.querySelectorAll('[data-add]')) b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await api('POST', `/devices/${b.dataset.add}/asset`, {}); toast('Asset added'); route(); } catch (e) { b.disabled = false; toast(e.message); }
+  });
+}
+
+/* ---------- import ---------- */
+export async function importPage(page) {
+  show(page, html`${head('Import from the old console', 'Brings assets and VLANs from the offline console into one branch.')}
+    <div class="panel panel-body"><form class="stack"><p>In the old console, open Setup as administrator and use “Export unencrypted backup”. Choose that file here. You will see what it holds before anything is saved. Delete the file afterwards, because anyone can read it.</p>
+      <div class="grid">${branchField()}<label class="field wide"><span>Backup file</span><input type="file" name="file" accept=".json,application/json" required></label></div>
+      <label class="check"><input type="checkbox" name="updateExisting"> Also overwrite records that were imported before with the values in this file</label>
+      <div class="error" role="alert"></div><div><button type="submit" class="btn">Check the file</button></div></form></div><div id="result"></div>`);
+  const form = $('form', page), out = $('#result', page), error = $('.error', page);
+  const clear = () => { show(out, ''); error.textContent = ''; };
+  form.addEventListener('input', clear);
+  form.addEventListener('submit', async e => {
+    e.preventDefault(); clear();
+    const button = $('[type=submit]', form); button.disabled = true;
+    try {
+      const file = form.elements.file.files[0];
+      let data; try { data = JSON.parse(await file.text()); } catch { throw new Error('This file is not a backup from the IT Operations Console.'); }
+      const body = withBranch({ branchId: form.elements.branchId?.value, updateExisting: form.elements.updateExisting.checked, data });
+      const r = await api('POST', '/import/console', { ...body, preview: true });
+      report(out, r, state.branches.find(b => b.id === body.branchId).name);
+      $('#go', out)?.addEventListener('click', async b => {
+        b.target.disabled = true;
+        try { report(out, await api('POST', '/import/console', { ...body, preview: false })); form.reset(); } catch (x) { error.textContent = x.message; b.target.disabled = false; }
+      });
+    } catch (x) { error.textContent = x.message; } finally { button.disabled = false; }
+  });
+}
+function report(out, r, branch) {
+  const line = (name, c) => html`<tr><td>${name}</td><td class="num">${c.added}</td><td class="num">${c.updated}</td><td class="num">${c.unchanged}</td><td class="num">${c.skipped}</td></tr>`;
+  const any = r.assets.added + r.assets.updated + r.vlans.added + r.vlans.updated;
+  show(out, html`<div class="panel"><div class="panel-head"><h2>${r.preview ? `What will be imported into ${branch}` : 'Import finished'}</h2>${r.preview && any > 0 && html`<button class="btn primary" id="go">Import now</button>`}</div>
+    <div class="scroll"><table><thead><tr><th></th><th class="num">New</th><th class="num">Overwritten</th><th class="num">Already here</th><th class="num">Skipped</th></tr></thead><tbody>${line('Assets', r.assets)}${line('VLANs', r.vlans)}</tbody></table></div>
+    <div class="panel-body stack">${r.licenceKeysLeftOut > 0 && html`<p class="note">${r.licenceKeysLeftOut} licence keys are left out, because the online console has no protected place for them yet. Keep them in the old console.</p>`}
+      ${r.notImported.length > 0 && html`<p>Not moved yet: ${r.notImported.map(m => `${m.count} ${m.label}`).join(', ')}. Keep using the old console for these.</p>`}
+      ${r.warnings.length > 0 && html`<div><b>${r.warnings.length} to check</b><ul class="plain">${r.warnings.slice(0, 200).map(w => html`<li>${w}</li>`)}</ul>${r.warnings.length > 200 && html`<p class="sub">Only the first 200 are shown.</p>`}</div>`}</div></div>`);
+}
