@@ -25,7 +25,7 @@ after(async () => { service.close(); await teardown(); });
 let n = 0, org, north, south;
 beforeEach(async () => {
   inbox = []; answer = null;
-  await pool.query('TRUNCATE alert_settings, emailed_alerts, alert_emails, devices');
+  await pool.query('TRUNCATE alert_settings, emailed_alerts, alert_emails, devices CASCADE');
   org = await makeOrg('MAIL' + ++n, 'chain', ['NORTH', 'SOUTH']); [north, south] = org.branches;
 });
 const device = (branch, hostname, more = {}) => pool.query(`INSERT INTO devices (org_id, branch_id, uid, source, kind, hostname, reachable, readings) VALUES ($1,$2,$3,'agent',$4,$3,$5,$6)`,

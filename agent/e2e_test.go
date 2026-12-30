@@ -17,6 +17,8 @@ import (
 
 // Installs the real program as a real service against a stand-in console, and removes it again.
 // Run it only on a machine that may be changed: go test -tags e2e -run E2E . (as administrator or root)
+const serviceTitle = "Hotel IT Operations agent"
+
 func TestE2EInstall(t *testing.T) {
 	name := "itops-agent"
 	if runtime.GOOS == "windows" {
@@ -68,6 +70,20 @@ func TestE2EInstall(t *testing.T) {
 			}
 			if runtime.GOOS == "windows" && (d.Inventory["physicalDisks"] == nil || d.Readings.Disks[0].Health == "") {
 				t.Error("no disk health")
+			}
+			// Everything Windows Server can tell must have been read. Missing updates depend on the machine's update service.
+			if s := d.Readings.System; runtime.GOOS == "windows" && (s == nil || s.FirewallOff == nil || s.RestartPending == nil || s.StoppedServices == nil || s.UnexpectedRestarts7 == nil || s.DiskErrors24 == nil || s.HardwareErrors24 == nil) {
+				t.Error("the system's condition is incomplete")
+			}
+			if runtime.GOOS == "windows" {
+				if len(d.Programs) < 5 || len(d.Services) < 50 {
+					t.Errorf("only %d programs and %d services were found", len(d.Programs), len(d.Services))
+				}
+				for _, s := range d.Services {
+					if strings.Contains(s.Name, serviceTitle) {
+						t.Error("the agent reported itself as a service")
+					}
+				}
 			}
 		case <-time.After(3 * time.Minute):
 			t.Fatal("the service did not report")

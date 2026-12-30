@@ -78,7 +78,7 @@ test('the platform administrator manages organisations but gets no hotel records
   await makeUser(null, 'root', 'platform_admin');
   const root = await signIn('', 'root');
   assert.equal((await root('GET', '/platform/organisations')).body.length, 2);
-  for (const path of ['/assets', '/vlans', '/devices', '/overview', '/alerts', '/audit', '/users']) assert.equal((await root('GET', path)).status, 403, path);
+  for (const path of ['/assets', '/vlans', '/devices', '/overview', '/alerts', '/software', '/audit', '/users']) assert.equal((await root('GET', path)).status, 403, path);
 });
 
 test('the database itself blocks other organisations and branches when a query has no filter', async () => {

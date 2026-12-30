@@ -1,5 +1,5 @@
 import { $, api, dialog, field, html, onSubmit, options, show, toast, whenSignedOut } from './ui.js';
-import { assets, devices, importPage, overview, vlans } from './inventory.js';
+import { assets, devices, importPage, overview, software, vlans } from './inventory.js';
 import { alertSettings } from './alert-settings.js';
 import { audit, keys, branches, organisations, users } from './admin.js';
 
@@ -9,7 +9,7 @@ export const state = { me: null, branches: [], branchId: '' };
 /* page: [title, screen, roles that see it, whether the branch choice applies] */
 const ALL = ['org_admin', 'manager', 'technician', 'viewer'], MANAGE = ['org_admin', 'manager'], ADMIN = ['org_admin'];
 const PAGES = {
-  overview: ['Overview', overview, ALL], assets: ['Assets', assets, ALL, true], vlans: ['VLAN map', vlans, ALL, true], devices: ['Monitored devices', devices, ALL, true],
+  overview: ['Overview', overview, ALL], assets: ['Assets', assets, ALL, true], vlans: ['VLAN map', vlans, ALL, true], devices: ['Monitored devices', devices, ALL, true], software: ['New software', software, ALL, true],
   alerts: ['Alert settings', alertSettings, MANAGE, true],
   import: ['Import', importPage, MANAGE], keys: ['Agent keys', keys, MANAGE], branches: ['Branches', branches, ADMIN], users: ['Users', users, ADMIN], audit: ['Audit log', audit, ADMIN],
   organisations: ['Organisations', organisations, ['platform_admin']]

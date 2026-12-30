@@ -23,7 +23,6 @@ const (
 
 const (
 	sampleEvery = 30 * time.Second
-	healthEvery = time.Hour
 	firstRetry  = 30 * time.Second
 	lastWords   = 5 * time.Second
 )
@@ -76,11 +75,12 @@ func (l *load) into(r *readings) {
 }
 
 type agent struct {
-	cfg      config
-	uid      string
-	load     load
-	health   diskHealth
-	healthAt time.Time
+	cfg         config
+	uid         string
+	load        load
+	seen        inspection
+	listsSent   [32]byte // checksum of the software lists the console has
+	listsSentAt time.Time
 }
 
 func newAgent(cfg config) (*agent, error) {
@@ -101,18 +101,7 @@ func (a *agent) describe() device {
 	d.Hostname, _ = os.Hostname()
 	d.IP, d.MAC = networkIdentity(a.cfg.Server)
 
-	if time.Since(a.healthAt) > healthEvery {
-		h, err := readDiskHealth()
-		if err != nil {
-			// The old result is dropped: reporting a disk as healthy without knowing would hide a failure.
-			log.Printf("Disk health could not be read: %v", err)
-		}
-		a.health, a.healthAt = h, time.Now()
-		if err != nil {
-			a.healthAt = a.healthAt.Add(10*time.Minute - healthEvery)
-		}
-	}
-	r := &readings{Disks: withHealth(readVolumes(), a.health), UptimeSeconds: readUptime().Truncate(time.Second).Seconds()}
+	r := &readings{Disks: withHealth(readVolumes(), a.seen.health), UptimeSeconds: readUptime().Truncate(time.Second).Seconds(), System: &a.seen.state}
 	a.load.into(r)
 	d.Readings = r
 
@@ -125,10 +114,13 @@ func (a *agent) describe() device {
 	if len(hw.memoryModules) > 0 {
 		inv["memoryModules"] = hw.memoryModules
 	}
-	if len(a.health.Physical) > 0 {
-		inv["physicalDisks"] = a.health.Physical
+	if len(a.seen.health.Physical) > 0 {
+		inv["physicalDisks"] = a.seen.health.Physical
 	}
 	d.Inventory = inv
+	if a.seen.lists.sum() != a.listsSent || time.Since(a.listsSentAt) > listsAgainAfter {
+		d.Programs, d.Services = a.seen.lists.programs, a.seen.lists.services
+	}
 	return d
 }
 
@@ -140,8 +132,19 @@ func (a *agent) run(events <-chan event) {
 
 	sampler := time.NewTicker(sampleEvery)
 	defer sampler.Stop()
-	due := time.NewTimer(0)
+	due := time.NewTimer(firstWait)
 	defer due.Stop()
+
+	inspected := make(chan inspection, 1)
+	look := func() {
+		last := a.seen
+		go func() { inspected <- inspect(last) }()
+	}
+	look()
+	again := time.NewTimer(inspectEvery)
+	again.Stop()
+	defer again.Stop()
+	first := true
 
 	var (
 		done     chan result // not nil while a report is on its way
@@ -180,6 +183,16 @@ func (a *agent) run(events <-chan event) {
 			}
 		case <-sampler.C:
 			a.load.sample()
+		case a.seen = <-inspected:
+			again.Reset(inspectEvery)
+			if first { // without it a restart of the agent would clear every alert for a moment
+				first = false
+				if done == nil {
+					due.Reset(0)
+				}
+			}
+		case <-again.C:
+			look()
 		case <-due.C:
 			done, cancel = a.start()
 		case r := <-done:
@@ -192,6 +205,9 @@ func (a *agent) run(events <-chan event) {
 				r.wait = retryDelay(failures, errors.Is(r.err, errKey))
 			} else {
 				failures = 0
+				if r.withLists {
+					a.listsSent, a.listsSentAt = r.lists, time.Now()
+				}
 			}
 			if msg != lastErr { // a long outage is one line in the log, not one line for every try
 				if msg == "" {
@@ -207,18 +223,21 @@ func (a *agent) run(events <-chan event) {
 }
 
 type result struct {
-	wait time.Duration
-	err  error
+	wait      time.Duration
+	err       error
+	lists     [32]byte
+	withLists bool
 }
 
 // start sends a report in the background, so that a shutdown does not have to wait for it.
 func (a *agent) start() (chan result, context.CancelFunc) {
 	d := a.describe()
+	sum, withLists := a.seen.lists.sum(), d.Programs != nil || d.Services != nil
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan result, 1)
 	go func() {
 		wait, err := send(ctx, a.cfg, d)
-		done <- result{wait, err}
+		done <- result{wait, err, sum, withLists}
 	}()
 	return done, cancel
 }
