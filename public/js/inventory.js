@@ -14,20 +14,28 @@ const head = (title, text, buttons) => html`<div class="head"><div><h1>${title}<
 
 /* ---------- overview ---------- */
 export async function overview(page) {
-  const rows = await api('GET', '/overview'), sum = k => rows.reduce((t, r) => t + r[k], 0);
+  const [rows, alerts] = await Promise.all([api('GET', '/overview'), api('GET', '/alerts')]), sum = k => rows.reduce((t, r) => t + r[k], 0);
   const stat = (n, label, kind) => html`<div class="stat ${n ? kind : ''}"><b>${n.toLocaleString('en')}</b><span>${label}</span></div>`;
   show(page, html`${head('Overview', rows.length > 1 ? `${rows.length} branches you can see.` : rows[0]?.name ?? 'No branch yet.')}
-    <div class="stats">${stat(sum('unreachable'), 'Devices not reachable', 'crit')}${stat(sum('silent'), 'Devices not reporting', 'warn')}${stat(sum('online'), 'Devices online')}
+    <div class="stats">${stat(alerts.filter(a => a.level === 'crit').length, 'Critical alerts', 'crit')}${stat(alerts.filter(a => a.level === 'warn').length, 'Warnings', 'warn')}
+      ${stat(sum('unreachable') + sum('silent'), 'Devices without connection', 'crit')}${stat(sum('online'), 'Devices online')}
       ${stat(sum('warrantySoon'), 'Warranties ending in 60 days', 'warn')}${stat(sum('assets'), 'Assets in service')}</div>
+    ${sum('devices') > 0 && html`<div class="panel"><div class="panel-head"><h2>Alerts now</h2><span class="sub">Checked at ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}, updates every minute</span></div>
+      ${!alerts.length ? html`<div class="empty">Nothing is wrong with the monitored devices.</div>` : html`<div class="scroll"><table><thead><tr><th>Level</th><th>Device</th><th>Branch</th><th>What is wrong</th><th>Last report</th></tr></thead>
+      <tbody>${alerts.slice(0, 100).map(a => html`<tr><td>${pill(a.level, LEVEL[a.level])}</td><td><b>${a.name}</b><div class="sub">${a.kind}</div></td><td>${a.branchName}</td><td>${a.text}</td><td title="${fmtTime(a.lastReportAt)}">${ago(a.lastReportAt)}</td></tr>`)}</tbody></table></div>`}
+      ${alerts.length > 100 && html`<p class="panel-body sub">The first 100 of ${alerts.length} are shown. Monitored devices shows them all.</p>`}</div>`}
     <div class="panel"><div class="scroll"><table><thead><tr><th>Branch</th><th class="num">Assets</th><th class="num">VLANs</th><th class="num">Warranty ending</th><th class="num">Warranty ended</th><th>Monitored devices</th></tr></thead>
     <tbody>${rows.map(r => html`<tr><td><button class="link" data-id="${r.id}">${r.name}</button><div class="sub">${[r.code, r.city].filter(Boolean).join(' · ')}</div></td>
       <td class="num">${r.assets}</td><td class="num">${r.vlans}</td><td class="num">${r.warrantySoon}</td><td class="num">${r.warrantyEnded}</td>
-      <td>${!r.devices && html`<span class="sub">None yet</span>`} ${r.unreachable > 0 && pill('crit', `${r.unreachable} not reachable`)} ${r.silent > 0 && pill('warn', `${r.silent} not reporting`)} ${r.online > 0 && pill('ok', `${r.online} online`)}</td></tr>`)}</tbody></table></div></div>`);
+      <td>${!r.devices && html`<span class="sub">None yet</span>`} ${r.unreachable > 0 && pill('crit', `${r.unreachable} not reachable`)} ${r.silent > 0 && pill('warn', `${r.silent} not reporting`)} ${r.online > 0 && pill('ok', `${r.online} online`)} ${r.off > 0 && pill('', `${r.off} switched off`)}</td></tr>`)}</tbody></table></div></div>`);
   for (const b of page.querySelectorAll('[data-id]')) b.addEventListener('click', () => {
     state.branchId = b.dataset.id;
     if ($('#branch-pick select')) $('#branch-pick select').value = b.dataset.id;
     location.hash = 'assets';
   });
+  // The timer ends with this page: it only renews a page that is still on the screen, and that page starts its own.
+  const again = () => setTimeout(() => { if (!page.isConnected) return; if (document.hidden || $('#dialog').open) again(); else route(); }, 60_000);
+  again();
 }
 
 /* ---------- assets ---------- */
@@ -145,7 +153,8 @@ function vlanDialog(v) {
 }
 
 /* ---------- monitored devices ---------- */
-const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'] };
+const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'], off: ['', 'Switched off'] };
+const LEVEL = { crit: 'Critical', warn: 'Warning' };
 const share = (used, total) => total ? Math.round(used / total * 100) : null;
 function readings({ disks = [], memory, supplies = [] }) {
   const out = disks.filter(d => d.totalBytes && d.freeBytes !== null).map(d => `${d.name} ${share(d.totalBytes - d.freeBytes, d.totalBytes)}% full`);
@@ -155,18 +164,71 @@ function readings({ disks = [], memory, supplies = [] }) {
 }
 export async function devices(page) {
   const rows = await api('GET', '/devices?' + new URLSearchParams({ branchId: state.branchId }));
-  show(page, html`${head('Monitored devices', 'The latest report from agents and network collectors.', html`<button class="btn" id="refresh">Refresh</button>`)}
+  // Devices with the most serious problems come first.
+  const weight = d => d.alerts.some(a => a.level === 'crit') ? 0 : d.alerts.length ? 1 : 2, abnormal = rows.filter(d => d.alerts.length).length;
+  rows.sort((a, b) => weight(a) - weight(b));
+  show(page, html`${head('Monitored devices', 'The latest report from agents and network collectors.', html`${abnormal > 0 && html`<label class="check"><input type="checkbox" id="abnormal"> Only the ${abnormal} with a problem</label>`}<button class="btn" id="refresh">Refresh</button>`)}
     <div class="panel">${!rows.length ? html`<div class="empty">No device has reported yet. ${can.manage() && html`Create a key under <a href="#keys">Agent keys</a> for each agent or collector.`}</div>` : html`<div class="scroll"><table>
       <thead><tr><th>Device</th>${allBranches() && html`<th>Branch</th>`}<th>Status</th><th>Address</th><th>Readings</th><th>Last report</th><th>Asset record</th></tr></thead>
-      <tbody>${rows.map(d => html`<tr><td><b>${d.hostname || d.uid}</b><div class="sub">${[d.kind, d.manufacturer, d.model].filter(Boolean).join(' · ')}</div><div class="sub">${d.os}</div></td>${allBranches() && html`<td>${d.branchName}</td>`}
-        <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}</td>
+      <tbody>${rows.map(d => html`<tr data-abnormal="${d.alerts.length ? 1 : 0}"><td><button class="link" data-open="${d.id}">${d.hostname || d.uid}</button><div class="sub">${[d.kind, d.manufacturer, d.model].filter(Boolean).join(' · ')}</div><div class="sub">${d.os}</div></td>${allBranches() && html`<td>${d.branchName}</td>`}
+        <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}${problems(d)}</td>
         <td class="mono">${d.ip || '—'}<div class="sub mono">${d.mac}</div></td><td>${readings(d.readings)}</td><td title="${fmtTime(d.lastReportAt)}">${ago(d.lastReportAt)}</td>
         <td>${d.assetId ? html`${d.assetName}<div class="sub mono">${d.assetTag}</div>` : can.edit() ? html`<button class="btn small" data-add="${d.id}">Add to assets</button>` : 'None'}</td></tr>`)}</tbody></table></div>`}</div>`);
+  $('#abnormal', page)?.addEventListener('change', e => { for (const tr of page.querySelectorAll('[data-abnormal="0"]')) tr.hidden = e.target.checked; });
+  for (const b of page.querySelectorAll('[data-open]')) b.addEventListener('click', () => deviceDetails(rows.find(d => d.id === b.dataset.open)).catch(e => toast(e.message)));
   $('#refresh', page).addEventListener('click', route);
   for (const b of page.querySelectorAll('[data-add]')) b.addEventListener('click', async () => {
     b.disabled = true;
     try { await api('POST', `/devices/${b.dataset.add}/asset`, {}); toast('Asset added'); route(); } catch (e) { b.disabled = false; toast(e.message); }
   });
+}
+
+const problems = d => {
+  const list = d.alerts.filter(a => a.code !== 'connection');
+  return html`${list.slice(0, 4).map(a => html`<div>${pill(a.level + ' long', a.text)}</div>`)}${list.length > 4 && html`<div class="sub">and ${list.length - 4} more</div>`}`;
+};
+const yes = (x, good, bad) => x === undefined || x === null ? 'Not known' : x ? good : bad;
+function condition({ system: s, uptimeSeconds, cpuPercent, disks = [] }) {
+  const n = (x, unit) => x === undefined || x === null ? 'Not known' : `${x}${unit}`, list = x => !x ? 'Not known' : x.length ? x.join(', ') : 'None';
+  const heat = disks.filter(d => d.temperatureC || d.wearPercent).map(d => `${d.name} ${[d.temperatureC && `${d.temperatureC} °C`, d.wearPercent && `${d.wearPercent}% worn`].filter(Boolean).join(', ')}`);
+  return [['Processor', n(cpuPercent, '% busy')], ['Running for', uptimeSeconds ? `${Math.floor(uptimeSeconds / 86400)} days ${Math.floor(uptimeSeconds % 86400 / 3600)} hours` : 'Not known'],
+    ['Disk health', disks.some(d => d.health) ? disks.filter(d => d.health).map(d => `${d.name} ${d.health}`).join(', ') : 'Not known'], ...(heat.length ? [['Disk temperature and wear', heat.join('; ')]] : []),
+    ...(!s ? [] : [['Antivirus', s.antivirus ? `${s.antivirus.name}: ${s.antivirus.enabled ? 'on' : 'switched off'}${s.antivirus.enabled && s.antivirus.upToDate === false ? ', out of date' : ''}` : 'Not known'],
+      ['Firewall', yes(s.firewallOff && !s.firewallOff.length, 'On', `Off for ${s.firewallOff?.join(', ')}`)], ['Security updates missing', n(s.missingUpdates, '')], ['Last search for updates', s.updateCheckDays === 0 ? 'Today' : n(s.updateCheckDays, ' days ago')],
+      ['Restart needed', yes(s.restartPending, 'Yes', 'No')], ['Stopped services', list(s.stoppedServices)], ['Unexpected restarts, 7 days', n(s.unexpectedRestarts7d, '')],
+      ['Disk errors, 24 hours', n(s.diskErrors24h, '')], ['Hardware errors, 24 hours', n(s.hardwareErrors24h, '')]])];
+}
+async function deviceDetails(d) {
+  const software = await api('GET', `/devices/${d.id}/software`);
+  const table = (kind, title, origin) => { const rows = software.filter(s => s.kind === kind);
+    return rows.length > 0 && html`<details><summary>${title} (${rows.length})</summary><div class="scroll"><table><thead><tr><th>Name</th><th>Version</th><th>${origin}</th></tr></thead>
+      <tbody>${rows.map(s => html`<tr><td>${s.name}${!s.baseline && html`<div class="sub">Since ${fmtTime(s.firstSeenAt)}</div>`}</td><td>${s.version || '—'}</td><td>${s.origin || '—'}</td></tr>`)}</tbody></table></div></details>`; };
+  dialog({ title: d.hostname || d.uid, submit: 'Close', cancel: '', body: html`<div class="stack"><p class="sub">${[d.branchName, d.os, d.inventory.osVersion, d.manufacturer, d.model, d.serial].filter(Boolean).join(' · ')}</p>
+    ${d.alerts.length ? html`<ul class="plain">${d.alerts.map(a => html`<li>${pill(a.level, LEVEL[a.level])} ${a.text}</li>`)}</ul>` : html`<p>${pill('ok', 'Normal')} Nothing is wrong with this device.</p>`}
+    ${d.source === 'agent' && html`<table><tbody>${condition(d.readings).map(([k, x]) => html`<tr><th>${k}</th><td>${x}</td></tr>`)}</tbody></table>`}
+    ${table('program', 'Programs', 'Maker')}${table('service', 'Windows services', 'File')}</div>` });
+}
+
+/* ---------- new programs and services ---------- */
+const KIND = { program: 'Program', service: 'Service' };
+export async function software(page) {
+  const { unknown, approved } = await api('GET', '/software?' + new URLSearchParams({ branchId: state.branchId }));
+  const what = s => html`<td><b>${s.name}</b><div class="sub">${s.origin}</div></td><td>${KIND[s.kind]}</td>${allBranches() && html`<td>${s.branchName}</td>`}`, where = allBranches() && html`<th>Branch</th>`;
+  show(page, html`${head('New software', 'Programs and services that appeared after a computer’s first report. An approval counts for the whole hotel.', can.edit() && unknown.length > 1 && html`<button class="btn" id="all">Approve all ${unknown.length}</button>`)}
+    <div class="panel"><div class="panel-head"><h2>Not approved</h2></div>${!unknown.length ? html`<div class="empty">Nothing new has appeared.</div>` : html`<div class="scroll"><table>
+      <thead><tr><th>Name</th><th>Type</th>${where}<th>Computers</th><th>First seen</th><th></th></tr></thead>
+      <tbody>${unknown.map((s, i) => html`<tr>${what(s)}<td>${s.names.slice(0, 5).join(', ')}${s.computers > 5 && ` and ${s.computers - Math.min(5, s.names.length)} more`}</td><td title="${fmtTime(s.firstSeenAt)}">${ago(s.firstSeenAt)}</td>
+        <td>${can.edit() && html`<button class="btn small" data-approve="${i}">Approve</button>`}</td></tr>`)}</tbody></table></div>`}</div>
+    ${approved.length > 0 && html`<div class="panel"><div class="panel-head"><h2>Approved</h2></div><div class="scroll"><table><thead><tr><th>Name</th><th>Type</th>${where}<th>Approved by</th><th></th></tr></thead>
+      <tbody>${approved.map((s, i) => html`<tr>${what(s)}<td>${s.approvedBy}<div class="sub">${fmtTime(s.approvedAt)}</div></td><td>${can.edit() && html`<button class="btn small" data-withdraw="${i}">Withdraw</button>`}</td></tr>`)}</tbody></table></div></div>`}`);
+  const send = async (button, path, list, message) => {
+    button.disabled = true;
+    try { await api('POST', path, { items: list.map(({ branchId, kind, key }) => ({ branchId, kind, key })) }); toast(message); route(); } catch (e) { button.disabled = false; toast(e.message); }
+  };
+  for (const b of page.querySelectorAll('[data-approve]')) b.addEventListener('click', () => send(b, '/software/approve', [unknown[b.dataset.approve]], 'Approved for this hotel'));
+  for (const b of page.querySelectorAll('[data-withdraw]')) b.addEventListener('click', () => send(b, '/software/withdraw', [approved[b.dataset.withdraw]], 'Approval withdrawn'));
+  $('#all', page)?.addEventListener('click', () => dialog({ title: `Approve all ${unknown.length}?`, body: html`<p>Every program and service in this list will count as known in its hotel.</p>`, submit: 'Approve all',
+    send: () => api('POST', '/software/approve', { items: unknown.map(({ branchId, kind, key }) => ({ branchId, kind, key })) }), done: route }));
 }
 
 /* ---------- import ---------- */

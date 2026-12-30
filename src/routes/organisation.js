@@ -3,7 +3,7 @@ import { tenant, readers, managers, orgAdmins, audit, openBranch } from '../auth
 import { hashPassword, temporaryPassword, newToken, hashToken } from '../secrets.js';
 import { readUsername } from './platform.js';
 import { RETIRED } from '../assets.js';
-import { DEVICE_STATUS } from './devices.js';
+import { DEVICE_STATUS } from '../current-alerts.js';
 import * as v from '../validate.js';
 
 /** Branches, users, agent keys, the chain overview and the audit log of one organisation. */
@@ -23,7 +23,8 @@ organisation.get('/overview', readers, async (req, res) => {
     CROSS JOIN LATERAL (SELECT count(*)::int AS devices,
         (count(*) FILTER (WHERE s = 'online'))::int AS online,
         (count(*) FILTER (WHERE s = 'unreachable'))::int AS unreachable,
-        (count(*) FILTER (WHERE s = 'silent'))::int AS silent
+        (count(*) FILTER (WHERE s = 'silent'))::int AS silent,
+        (count(*) FILTER (WHERE s = 'off'))::int AS off
       FROM (SELECT ${DEVICE_STATUS} AS s FROM devices d WHERE d.branch_id = b.id) x) d
     WHERE b.active ORDER BY b.name`, [RETIRED])).rows);
   res.json(rows);

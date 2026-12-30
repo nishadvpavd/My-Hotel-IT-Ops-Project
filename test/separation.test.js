@@ -51,6 +51,10 @@ test('a branch user works only in their own branches', async () => {
   assert.deepEqual(await names(north), ['North server']);
   assert.deepEqual((await north('GET', '/branches')).body.map(b => b.name), ['NORTH']);
   assert.deepEqual((await north('GET', '/overview')).body.map(b => b.name), ['NORTH']);
+  for (const [org, branch] of [[chain.id, chain.branches[0]], [chain.id, chain.branches[1]], [solo.id, solo.branches[0]]]) await pool.query(
+    "INSERT INTO devices (org_id, branch_id, uid, source, kind, reachable) VALUES ($1, $2, 'lost', 'collector', 'switch', false)", [org, branch]);
+  const alerts = async user => (await user('GET', '/alerts')).body.map(x => x.branchId).sort();
+  assert.deepEqual([await alerts(north), await alerts(chain.admin), await alerts(solo.admin)], [[chain.branches[0]], [...chain.branches].sort(), [solo.branches[0]]]);
   assert.equal((await north('DELETE', '/assets/' + assetB)).status, 404);
   assert.equal((await north('POST', '/assets', { branchId: chain.branches[1], name: 'x' })).status, 403);
   assert.equal((await north('POST', '/agent-keys', { branchId: chain.branches[1], name: 'x' })).status, 403);
@@ -74,7 +78,7 @@ test('the platform administrator manages organisations but gets no hotel records
   await makeUser(null, 'root', 'platform_admin');
   const root = await signIn('', 'root');
   assert.equal((await root('GET', '/platform/organisations')).body.length, 2);
-  for (const path of ['/assets', '/vlans', '/devices', '/overview', '/audit', '/users']) assert.equal((await root('GET', path)).status, 403, path);
+  for (const path of ['/assets', '/vlans', '/devices', '/overview', '/alerts', '/software', '/audit', '/users']) assert.equal((await root('GET', path)).status, 403, path);
 });
 
 test('the database itself blocks other organisations and branches when a query has no filter', async () => {

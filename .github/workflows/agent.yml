@@ -1,0 +1,42 @@
+name: Agent
+on:
+  pull_request:
+    paths: [agent/**, .github/workflows/agent.yml]
+  push:
+    branches: [main]
+    paths: [agent/**, .github/workflows/agent.yml]
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: agent
+    shell: bash
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: agent/go.mod, cache-dependency-path: agent/go.sum }
+      - run: go vet -tags e2e .
+      - run: go test -v .
+      # Installs the real service on this throw-away machine, waits for its report and removes it.
+      - run: go test -c -tags e2e -o e2e.test.exe .
+      - if: runner.os == 'Windows'
+        run: ./e2e.test.exe -test.v -test.run E2E
+      - if: runner.os == 'Linux'
+        run: sudo env "PATH=$PATH" ./e2e.test.exe -test.v -test.run E2E
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: agent/go.mod, cache-dependency-path: agent/go.sum }
+      - run: ./build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: itops-agent, path: agent/dist, retention-days: 30 }

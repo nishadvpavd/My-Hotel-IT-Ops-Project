@@ -10,3 +10,6 @@ node_modules/
 IT_Operations_Console*.html
 .wrangler/
 .dev.vars
+
+/agent/dist/
+*.test.exe

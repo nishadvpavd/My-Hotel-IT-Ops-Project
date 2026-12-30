@@ -102,6 +102,11 @@ test('agents report devices for their own branch only', async () => {
   assert.equal((await one('pc-1')).status, 'silent');
   assert.deepEqual((await org.admin('GET', '/overview')).body.map(b => [b.name, b.devices, b.unreachable, b.silent]), [['A', 2, 1, 1], ['B', 0, 0, 0]]);
 
+  // Alerts for the same moment, and a PC that said it was switching off.
+  assert.deepEqual((await org.admin('GET', '/alerts')).body.map(a => [a.name, a.branchName, a.level, a.code]), [['lobby-printer', 'A', 'crit', 'connection'], ['pc-1', 'A', 'warn', 'connection'], ['pc-1', 'A', 'warn', 'disk-space']]);
+  await pool.query(`UPDATE devices SET inventory = inventory || '{"powerState":"shutdown"}' WHERE uid = 'pc-1'`);
+  assert.deepEqual([(await one('pc-1')).status, (await one('pc-1')).alerts.map(a => a.code), (await org.admin('GET', '/overview')).body[0].off], ['off', ['disk-space'], 1]);
+
   const pc = await one('pc-1');
   assert.equal((await org.admin('POST', `/devices/${pc.id}/asset`, {})).status, 201);
   assert.equal((await one('pc-1')).assetName, 'pc-1');

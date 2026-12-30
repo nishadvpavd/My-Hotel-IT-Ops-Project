@@ -4,11 +4,11 @@ import { config } from '../config.js';
 import { hashToken } from '../secrets.js';
 import { tenant, readers, editors, audit, openBranch } from '../auth.js';
 import { insertAsset } from '../assets.js';
+import { deviceAlerts } from '../alerts.js';
+import { NEW_SOFTWARE, newSoftware, readSoftware, storeSoftware } from '../software.js';
+import { DEVICE_STATUS, currentAlerts, rulesByBranch } from '../current-alerts.js';
 import * as v from '../validate.js';
 
-/** online: heard from and reachable. unreachable: a collector could not reach it. silent: nothing has reported on it lately. */
-export const DEVICE_STATUS = `CASE WHEN d.last_report_at < now() - interval '${config.silentAfterSeconds} seconds' THEN 'silent'
-  WHEN NOT d.reachable THEN 'unreachable' ELSE 'online' END`;
 const KINDS = { computer: 'Desktop', laptop: 'Laptop', server: 'Server', printer: 'Printer', switch: 'Network - Switch', firewall: 'Network - Firewall',
   'access-point': 'Network - AP', phone: 'IP Phone', ups: 'UPS', camera: 'CCTV', tv: 'Guest Room - IPTV', pos: 'PMS / POS', other: 'Other' };
 
@@ -17,13 +17,71 @@ export const devices = Router();
 
 devices.get('/devices', readers, async (req, res) => {
   const branchId = req.query.branchId ? v.uuid(req.query.branchId, 'Branch') : null;
-  res.json(await tenant(req, async db => (await db.query(`
+  const [rows, rulesOf] = await tenant(req, async db => [(await db.query(`
     SELECT d.id, d.branch_id AS "branchId", b.name AS "branchName", d.uid, d.source, d.kind, d.hostname, host(d.ip) AS ip, d.mac, d.serial, d.manufacturer,
       d.model, d.os, d.inventory, d.readings, ${DEVICE_STATUS} AS status, d.first_seen_at AS "firstSeenAt", d.last_report_at AS "lastReportAt",
-      d.last_reachable_at AS "lastReachableAt", d.asset_id AS "assetId", a.name AS "assetName", a.asset_tag AS "assetTag"
+      d.last_reachable_at AS "lastReachableAt", ${NEW_SOFTWARE} AS "newSoftware",
+      d.asset_id AS "assetId", a.name AS "assetName", a.asset_tag AS "assetTag"
     FROM devices d JOIN branches b ON b.id = d.branch_id LEFT JOIN assets a ON a.id = d.asset_id
     WHERE b.active AND ($1::uuid IS NULL OR d.branch_id = $1)
-    ORDER BY (${DEVICE_STATUS}) = 'online', b.name, lower(coalesce(d.hostname, d.uid)) LIMIT 2000`, [branchId])).rows));
+    ORDER BY (${DEVICE_STATUS}) IN ('online', 'off'), b.name, lower(coalesce(d.hostname, d.uid)) LIMIT 2000`, [branchId])).rows, await rulesByBranch(db)]);
+  res.json(rows.map(d => ({ ...d, alerts: deviceAlerts(d, rulesOf(d.branchId)) })));
+});
+
+/** Everything that is wrong now, the worst first. */
+devices.get('/alerts', readers, async (req, res) => { res.json(await tenant(req, currentAlerts)); });
+
+/** The programs and services of one computer. */
+devices.get('/devices/:id/software', readers, async (req, res) => {
+  const id = v.uuid(req.params.id);
+  res.json(await tenant(req, async db => {
+    if (!(await db.query('SELECT 1 FROM devices WHERE id = $1', [id])).rowCount) throw v.notFound('The device');
+    return (await db.query('SELECT kind, name, version, origin, first_seen_at AS "firstSeenAt", baseline FROM device_software WHERE device_id = $1 AND present ORDER BY kind, lower(name)', [id])).rows;
+  }));
+});
+
+/* ---------- new programs and services ---------- */
+devices.get('/software', readers, async (req, res) => {
+  const branchId = req.query.branchId ? v.uuid(req.query.branchId, 'Branch') : null;
+  res.json(await tenant(req, async db => ({
+    unknown: await newSoftware(db, branchId),
+    approved: (await db.query(`SELECT a.branch_id AS "branchId", b.name AS "branchName", a.kind, a.key, a.name, a.origin, a.approved_by AS "approvedBy", a.approved_at AS "approvedAt"
+      FROM approved_software a JOIN branches b ON b.id = a.branch_id WHERE b.active AND ($1::uuid IS NULL OR a.branch_id = $1) ORDER BY a.approved_at DESC LIMIT 1000`, [branchId])).rows
+  })));
+});
+const readItems = body => {
+  if (!Array.isArray(body.items) || !body.items.length || body.items.length > 1000) throw v.bad('Choose 1 to 1000 programs or services.');
+  return body.items.map(x => ({ branchId: v.uuid(x?.branchId, 'Branch'), kind: v.oneOf(x.kind, ['program', 'service'], 'kind'), key: v.text(x.key, 'key', { required: true, max: 500 }) }));
+};
+/** An approval counts for the whole hotel: every computer in that branch, now and later. */
+devices.post('/software/approve', editors, async (req, res) => {
+  const items = readItems(req.body);
+  res.json(await tenant(req, async db => {
+    let approved = 0;
+    for (const branchId of new Set(items.map(i => i.branchId))) {
+      await openBranch(db, branchId);
+      // The name comes from what a computer reported, not from the browser.
+      const { rows } = await db.query(`INSERT INTO approved_software (org_id, branch_id, kind, key, name, origin, approved_by)
+        SELECT DISTINCT ON (s.kind, s.key) $1::uuid, $2::uuid, s.kind, s.key, s.name, s.origin, $4 FROM device_software s
+        JOIN jsonb_to_recordset($3) AS i(kind text, key text) ON i.kind = s.kind AND i.key = s.key WHERE s.branch_id = $2 ON CONFLICT DO NOTHING RETURNING name, kind`,
+        [req.user.org_id, branchId, JSON.stringify(items.filter(i => i.branchId === branchId)), req.user.display_name]);
+      for (const r of rows) await audit(db, req, `New ${r.kind} approved`, r.name, { branchId });
+      approved += rows.length;
+    }
+    return { approved };
+  }));
+});
+devices.post('/software/withdraw', editors, async (req, res) => {
+  const items = readItems(req.body);
+  res.json(await tenant(req, async db => {
+    let withdrawn = 0;
+    for (const i of items) {
+      await openBranch(db, i.branchId);
+      const { rows: [r] } = await db.query('DELETE FROM approved_software WHERE branch_id = $1 AND kind = $2 AND key = $3 RETURNING name', [i.branchId, i.kind, i.key]);
+      if (r) { withdrawn++; await audit(db, req, `Approval of ${i.kind} withdrawn`, r.name, { branchId: i.branchId }); }
+    }
+    return { withdrawn };
+  }));
 });
 
 /** Makes an asset record from what a monitored device reported. */
@@ -68,12 +126,28 @@ const items = (x, label) => {
   return x;
 };
 
+/** The condition of a computer. What is left out is not known, and stays out. */
+function readSystem(raw) {
+  const s = object(raw, 'readings.system'), out = {};
+  const flag = (x, label) => { if (typeof x !== 'boolean') throw v.bad(`${label} must be true or false.`); return x; };
+  if (s.antivirus) out.antivirus = { name: v.text(s.antivirus.name, 'Antivirus name'), enabled: flag(s.antivirus.enabled, 'Antivirus enabled'),
+    upToDate: s.antivirus.upToDate === undefined ? null : flag(s.antivirus.upToDate, 'Antivirus upToDate') };
+  for (const k of ['firewallOff', 'stoppedServices']) if (s[k] !== undefined) {
+    if (!Array.isArray(s[k]) || s[k].length > 64) throw v.bad(`${k} must be a list of up to 64 names.`);
+    out[k] = s[k].map(x => v.text(x, k, { required: true }));
+  }
+  for (const k of ['missingUpdates', 'missingUpdateDays', 'updateCheckDays', 'unexpectedRestarts7d', 'diskErrors24h', 'hardwareErrors24h']) if (s[k] !== undefined) out[k] = v.number(s[k], k);
+  if (s.restartPending !== undefined) out.restartPending = flag(s.restartPending, 'restartPending');
+  return out;
+}
+
 /** Checks readings that alerts will depend on, and drops anything the format does not define. */
 function readReadings(raw) {
   const r = object(raw, 'readings'), out = {};
   if (r.disks !== undefined) out.disks = items(r.disks, 'readings.disks').map(d => {
     const totalBytes = v.number(d.totalBytes, 'Disk totalBytes', { max: 2 ** 53 }), freeBytes = v.number(d.freeBytes, 'Disk freeBytes', { max: 2 ** 53 });
-    return { name: v.text(d.name, 'Disk name', { required: true }), totalBytes, freeBytes, health: v.text(d.health, 'Disk health', { max: 60 }) || null };
+    return { name: v.text(d.name, 'Disk name', { required: true }), totalBytes, freeBytes, health: v.text(d.health, 'Disk health', { max: 60 }) || null,
+      temperatureC: v.number(d.temperatureC, 'Disk temperatureC', { max: 200 }), wearPercent: percent(d.wearPercent, 'Disk wearPercent') };
   });
   if (r.memory !== undefined) {
     const m = object(r.memory, 'readings.memory');
@@ -82,6 +156,7 @@ function readReadings(raw) {
   if (r.cpuPercent !== undefined) out.cpuPercent = percent(r.cpuPercent, 'cpuPercent');
   if (r.supplies !== undefined) out.supplies = items(r.supplies, 'readings.supplies').map(s => ({ name: v.text(s.name, 'Supply name', { required: true }), percent: percent(s.percent, 'Supply percent') }));
   if (r.uptimeSeconds !== undefined) out.uptimeSeconds = v.number(r.uptimeSeconds, 'uptimeSeconds');
+  if (r.system !== undefined) out.system = readSystem(r.system);
   if (r.latencyMs !== undefined) out.latencyMs = v.number(r.latencyMs, 'latencyMs');
   return out;
 }
@@ -95,7 +170,8 @@ function readDevice(d, i, source) {
     if (d.reachable !== undefined && typeof d.reachable !== 'boolean') throw v.bad('reachable must be true or false.');
     return { uid: v.text(d.uid, 'uid', { required: true }), source, kind: v.oneOf(d.kind ?? 'other', Object.keys(KINDS), 'kind'), hostname: opt(d.hostname, 'hostname'),
       ip: v.ip(d.ip, 'ip'), mac: v.mac(d.mac), serial: serial && !JUNK_SERIAL.test(serial) ? serial : null, manufacturer: opt(d.manufacturer, 'manufacturer'),
-      model: opt(d.model, 'model'), os: opt(d.os, 'os'), inventory: object(d.inventory, 'inventory'), readings: readReadings(d.readings), reachable: d.reachable !== false };
+      model: opt(d.model, 'model'), os: opt(d.os, 'os'), inventory: object(d.inventory, 'inventory'), readings: readReadings(d.readings), reachable: d.reachable !== false,
+      lists: { program: readSoftware(d.programs, 'program', 'programs'), service: readSoftware(d.services, 'service', 'services') } };
   } catch (e) { throw e instanceof v.AppError ? v.bad(`devices[${i}]: ${e.message}`) : e; }
 }
 
@@ -118,7 +194,8 @@ export async function receiveReport(req, res) {
           model = coalesce(excluded.model, d.model), os = coalesce(excluded.os, d.os),
           inventory = d.inventory || excluded.inventory, readings = d.readings || excluded.readings,
           reachable = excluded.reachable, last_report_at = now(), last_reachable_at = coalesce(excluded.last_reachable_at, d.last_reachable_at)`,
-        [org_id, branch_id, JSON.stringify(rows)]);
+        [org_id, branch_id, JSON.stringify(rows.map(({ lists, ...d }) => d))]);
+    for (const d of rows) for (const [kind, list] of Object.entries(d.lists)) if (list) await storeSoftware(db, org_id, branch_id, d.uid, kind, list);
     // Match new devices to asset records by serial number, only where exactly one asset has it.
     await db.query(`UPDATE devices d SET asset_id = m.id
       FROM (SELECT lower(serial) AS s, (array_agg(id))[1] AS id FROM assets WHERE branch_id = $1 AND serial <> '' GROUP BY 1 HAVING count(*) = 1) m
