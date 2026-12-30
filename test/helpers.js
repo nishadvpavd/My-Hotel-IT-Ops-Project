@@ -14,11 +14,13 @@ let server, base;
 export async function setup() {
   await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
   await migrate();
+  // TEST_SERVER runs the same tests against a server that is already running on this database, such as `wrangler dev`.
+  if (process.env.TEST_SERVER) { base = process.env.TEST_SERVER + '/api'; return; }
   server = createApp().listen(0);
   await new Promise(r => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}/api`;
 }
-export async function teardown() { server.closeAllConnections(); server.close(); await pool.end(); }
+export async function teardown() { server?.closeAllConnections(); server?.close(); await pool.end(); }
 
 export async function call(method, path, body, { cookie, headers = {} } = {}) {
   const res = await fetch(base + path, { method, body: body && JSON.stringify(body),

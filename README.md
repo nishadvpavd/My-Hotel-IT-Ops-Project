@@ -22,9 +22,14 @@ Not online yet: disposal, projects, contracts, purchases, consumables, cases, ac
 
 A manager, technician or viewer can be given chosen branches or all branches.
 
+## Try it on a Windows PC
+
+The test copy is a zip file with everything inside, including sample hotels. Extract it, open **Start**, and sign in with the details in **READ ME**. It is only for testing. `scripts/windows-test-copy.sh IT-Ops-Console-Test.zip` builds it, and every run of the tests on GitHub keeps one for 7 days.
+
 ## Put it online
 
-You need a Linux server with Docker, and a domain name that points to it.
+- **On Cloudflare:** follow [docs/cloudflare.md](docs/cloudflare.md).
+- **On your own Linux server** with Docker and a domain name that points to it:
 
 ```sh
 cp .env.example .env          # set DOMAIN and POSTGRES_PASSWORD
@@ -32,9 +37,7 @@ docker compose up -d --build
 docker compose exec app node src/cli/create-platform-admin.js your-id "Your Name"
 ```
 
-Open `https://` followed by your domain. Sign in with the organisation ID left empty, choose your password, and add the first organisation. Running the last command again resets the platform administrator's password.
-
-Back up the database every day and keep a copy on another machine:
+Open `https://` followed by your domain. Sign in with the organisation ID left empty, choose your password, and add the first organisation. Running the last command again resets the platform administrator's password. On your own server, back up the database every day and keep a copy on another machine:
 
 ```sh
 docker compose exec -T db pg_dump -U itops -Fc itops > itops-$(date +%F).dump
