@@ -3,7 +3,7 @@ import { tenant, readers, managers, orgAdmins, audit, openBranch } from '../auth
 import { hashPassword, temporaryPassword, newToken, hashToken } from '../secrets.js';
 import { readUsername } from './platform.js';
 import { RETIRED } from '../assets.js';
-import { DEVICE_STATUS } from './devices.js';
+import { DEVICE_STATUS } from '../current-alerts.js';
 import * as v from '../validate.js';
 
 /** Branches, users, agent keys, the chain overview and the audit log of one organisation. */
