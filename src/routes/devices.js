@@ -4,10 +4,12 @@ import { config } from '../config.js';
 import { hashToken } from '../secrets.js';
 import { tenant, readers, editors, audit, openBranch } from '../auth.js';
 import { insertAsset } from '../assets.js';
+import { deviceAlerts } from '../alerts.js';
 import * as v from '../validate.js';
 
-/** online: heard from and reachable. unreachable: a collector could not reach it. silent: nothing has reported on it lately. */
-export const DEVICE_STATUS = `CASE WHEN d.last_report_at < now() - interval '${config.silentAfterSeconds} seconds' THEN 'silent'
+/** online: heard from and reachable. unreachable: a collector could not reach it. silent: nothing has reported on it lately. off: the same, but its agent said that it was being switched off. */
+export const DEVICE_STATUS = `CASE WHEN d.last_report_at < now() - interval '${config.silentAfterSeconds} seconds'
+    THEN CASE WHEN d.inventory->>'powerState' IN ('shutdown', 'sleep') THEN 'off' ELSE 'silent' END
   WHEN NOT d.reachable THEN 'unreachable' ELSE 'online' END`;
 const KINDS = { computer: 'Desktop', laptop: 'Laptop', server: 'Server', printer: 'Printer', switch: 'Network - Switch', firewall: 'Network - Firewall',
   'access-point': 'Network - AP', phone: 'IP Phone', ups: 'UPS', camera: 'CCTV', tv: 'Guest Room - IPTV', pos: 'PMS / POS', other: 'Other' };
@@ -17,13 +19,24 @@ export const devices = Router();
 
 devices.get('/devices', readers, async (req, res) => {
   const branchId = req.query.branchId ? v.uuid(req.query.branchId, 'Branch') : null;
-  res.json(await tenant(req, async db => (await db.query(`
+  const rows = await tenant(req, async db => (await db.query(`
     SELECT d.id, d.branch_id AS "branchId", b.name AS "branchName", d.uid, d.source, d.kind, d.hostname, host(d.ip) AS ip, d.mac, d.serial, d.manufacturer,
       d.model, d.os, d.inventory, d.readings, ${DEVICE_STATUS} AS status, d.first_seen_at AS "firstSeenAt", d.last_report_at AS "lastReportAt",
       d.last_reachable_at AS "lastReachableAt", d.asset_id AS "assetId", a.name AS "assetName", a.asset_tag AS "assetTag"
     FROM devices d JOIN branches b ON b.id = d.branch_id LEFT JOIN assets a ON a.id = d.asset_id
     WHERE b.active AND ($1::uuid IS NULL OR d.branch_id = $1)
-    ORDER BY (${DEVICE_STATUS}) = 'online', b.name, lower(coalesce(d.hostname, d.uid)) LIMIT 2000`, [branchId])).rows));
+    ORDER BY (${DEVICE_STATUS}) IN ('online', 'off'), b.name, lower(coalesce(d.hostname, d.uid)) LIMIT 2000`, [branchId])).rows);
+  res.json(rows.map(d => ({ ...d, alerts: deviceAlerts(d) })));
+});
+
+/** Everything that is wrong now, the worst first. */
+devices.get('/alerts', readers, async (req, res) => {
+  const rows = await tenant(req, async db => (await db.query(`
+    SELECT d.id, d.branch_id AS "branchId", b.name AS "branchName", coalesce(d.hostname, d.uid) AS name, d.kind, d.readings, d.inventory,
+      ${DEVICE_STATUS} AS status, d.last_report_at AS "lastReportAt", d.last_reachable_at AS "lastReachableAt"
+    FROM devices d JOIN branches b ON b.id = d.branch_id WHERE b.active ORDER BY b.name, lower(coalesce(d.hostname, d.uid))`)).rows);
+  const alerts = rows.flatMap(({ readings, inventory, ...d }) => deviceAlerts({ ...d, readings, inventory }).map(a => ({ ...d, ...a })));
+  res.json(alerts.sort((a, b) => (a.level === 'warn') - (b.level === 'warn')));
 });
 
 /** Makes an asset record from what a monitored device reported. */

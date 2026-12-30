@@ -1,6 +1,6 @@
 # Agent API, version 1
 
-This is the contract for the monitoring agent (runs on a PC or server and reports on itself) and the network collector (runs in a branch and reports on printers, switches, access points, phones and anything else it can reach). Neither exists yet. The server side is ready.
+This is the contract for the monitoring agent (runs on a PC or server and reports on itself) and the network collector (runs in a branch and reports on printers, switches, access points, phones and anything else it can reach). The agent is in [`agent/`](../agent/README.md). The collector is not built yet.
 
 ## Keys
 
@@ -50,6 +50,7 @@ Fields that are left out keep their last known value, so an unreachable device c
 
 ## What the server does with it
 
-- **Status.** `online`; `unreachable` when the last report said so; `silent` when nothing has reported on the device for 15 minutes. A collector should send every device it knows in every report, including the unreachable ones.
+- **Status.** `online`; `unreachable` when the last report said so; `silent` when nothing has reported on the device for 15 minutes; `off` in place of `silent` when the last report had `inventory.powerState` set to `shutdown` or `sleep`. The agent sends that as its last words and `running` in every other report. A collector should send every device it knows in every report, including the unreachable ones.
 - **Asset match.** A device is matched to an asset when exactly one asset in the branch has the same serial number. Otherwise someone can use **Add to assets**.
-- **Not built yet.** Alert rules, the history of readings and connection drops, and updating the matched asset record.
+- **Alerts.** Worked out from the latest report each time someone looks (`src/alerts.js`): less than 10% free on a disk (critical below 5%), a disk that reports bad health, memory 90% used (critical from 95%), a device that cannot be reached, and a computer that lost contact (critical for a server). `health` is one of `Healthy`, `Warning`, `Unhealthy`, `Failure predicted` or `Unknown`.
+- **Not built yet.** Alerts for toner, messages by email or phone, the history of readings and connection drops, and updating the matched asset record.

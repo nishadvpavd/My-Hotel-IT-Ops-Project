@@ -7,7 +7,8 @@ One online console for hotel chains with several branches and for standalone hot
 - **Organisations, branches and users.** A chain has many branches. A standalone hotel has one. Users sign in with an organisation ID, a user ID and a password.
 - **Overview** of all branches a user can see.
 - **Assets and VLANs**, with import from the offline console (version 3.7).
-- **Monitored devices** and an [API for agents and collectors](docs/agent-api.md). The agent and collector themselves are not built yet.
+- **Monitored devices** and an [API for agents and collectors](docs/agent-api.md). The [agent](agent/README.md) runs on PCs and servers. The collector for printers, switches and other devices is not built yet.
+- **Alerts** on the overview for full or failing disks, high memory use and lost connections.
 - **Audit log** of every change.
 
 Not online yet: disposal, projects, contracts, purchases, consumables, cases, access, IP and phone records, lines, roster, vault, reports, spreadsheet export, automatic asset tag numbers. Keep using the offline console for these.

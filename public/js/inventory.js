@@ -14,20 +14,28 @@ const head = (title, text, buttons) => html`<div class="head"><div><h1>${title}<
 
 /* ---------- overview ---------- */
 export async function overview(page) {
-  const rows = await api('GET', '/overview'), sum = k => rows.reduce((t, r) => t + r[k], 0);
+  const [rows, alerts] = await Promise.all([api('GET', '/overview'), api('GET', '/alerts')]), sum = k => rows.reduce((t, r) => t + r[k], 0);
   const stat = (n, label, kind) => html`<div class="stat ${n ? kind : ''}"><b>${n.toLocaleString('en')}</b><span>${label}</span></div>`;
   show(page, html`${head('Overview', rows.length > 1 ? `${rows.length} branches you can see.` : rows[0]?.name ?? 'No branch yet.')}
-    <div class="stats">${stat(sum('unreachable'), 'Devices not reachable', 'crit')}${stat(sum('silent'), 'Devices not reporting', 'warn')}${stat(sum('online'), 'Devices online')}
+    <div class="stats">${stat(alerts.filter(a => a.level === 'crit').length, 'Critical alerts', 'crit')}${stat(alerts.filter(a => a.level === 'warn').length, 'Warnings', 'warn')}
+      ${stat(sum('unreachable') + sum('silent'), 'Devices without connection', 'crit')}${stat(sum('online'), 'Devices online')}
       ${stat(sum('warrantySoon'), 'Warranties ending in 60 days', 'warn')}${stat(sum('assets'), 'Assets in service')}</div>
+    ${sum('devices') > 0 && html`<div class="panel"><div class="panel-head"><h2>Alerts now</h2><span class="sub">Checked at ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}, updates every minute</span></div>
+      ${!alerts.length ? html`<div class="empty">Nothing is wrong with the monitored devices.</div>` : html`<div class="scroll"><table><thead><tr><th>Level</th><th>Device</th><th>Branch</th><th>What is wrong</th><th>Last report</th></tr></thead>
+      <tbody>${alerts.slice(0, 100).map(a => html`<tr><td>${pill(a.level, LEVEL[a.level])}</td><td><b>${a.name}</b><div class="sub">${a.kind}</div></td><td>${a.branchName}</td><td>${a.text}</td><td title="${fmtTime(a.lastReportAt)}">${ago(a.lastReportAt)}</td></tr>`)}</tbody></table></div>`}
+      ${alerts.length > 100 && html`<p class="panel-body sub">The first 100 of ${alerts.length} are shown. Monitored devices shows them all.</p>`}</div>`}
     <div class="panel"><div class="scroll"><table><thead><tr><th>Branch</th><th class="num">Assets</th><th class="num">VLANs</th><th class="num">Warranty ending</th><th class="num">Warranty ended</th><th>Monitored devices</th></tr></thead>
     <tbody>${rows.map(r => html`<tr><td><button class="link" data-id="${r.id}">${r.name}</button><div class="sub">${[r.code, r.city].filter(Boolean).join(' · ')}</div></td>
       <td class="num">${r.assets}</td><td class="num">${r.vlans}</td><td class="num">${r.warrantySoon}</td><td class="num">${r.warrantyEnded}</td>
-      <td>${!r.devices && html`<span class="sub">None yet</span>`} ${r.unreachable > 0 && pill('crit', `${r.unreachable} not reachable`)} ${r.silent > 0 && pill('warn', `${r.silent} not reporting`)} ${r.online > 0 && pill('ok', `${r.online} online`)}</td></tr>`)}</tbody></table></div></div>`);
+      <td>${!r.devices && html`<span class="sub">None yet</span>`} ${r.unreachable > 0 && pill('crit', `${r.unreachable} not reachable`)} ${r.silent > 0 && pill('warn', `${r.silent} not reporting`)} ${r.online > 0 && pill('ok', `${r.online} online`)} ${r.off > 0 && pill('', `${r.off} switched off`)}</td></tr>`)}</tbody></table></div></div>`);
   for (const b of page.querySelectorAll('[data-id]')) b.addEventListener('click', () => {
     state.branchId = b.dataset.id;
     if ($('#branch-pick select')) $('#branch-pick select').value = b.dataset.id;
     location.hash = 'assets';
   });
+  // The timer ends with this page: it only renews a page that is still on the screen, and that page starts its own.
+  const again = () => setTimeout(() => { if (!page.isConnected) return; if (document.hidden || $('#dialog').open) again(); else route(); }, 60_000);
+  again();
 }
 
 /* ---------- assets ---------- */
@@ -145,7 +153,8 @@ function vlanDialog(v) {
 }
 
 /* ---------- monitored devices ---------- */
-const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'] };
+const DEVICE = { online: ['ok', 'Online'], unreachable: ['crit', 'Not reachable'], silent: ['warn', 'Not reporting'], off: ['', 'Switched off'] };
+const LEVEL = { crit: 'Critical', warn: 'Warning' };
 const share = (used, total) => total ? Math.round(used / total * 100) : null;
 function readings({ disks = [], memory, supplies = [] }) {
   const out = disks.filter(d => d.totalBytes && d.freeBytes !== null).map(d => `${d.name} ${share(d.totalBytes - d.freeBytes, d.totalBytes)}% full`);
@@ -159,7 +168,7 @@ export async function devices(page) {
     <div class="panel">${!rows.length ? html`<div class="empty">No device has reported yet. ${can.manage() && html`Create a key under <a href="#keys">Agent keys</a> for each agent or collector.`}</div>` : html`<div class="scroll"><table>
       <thead><tr><th>Device</th>${allBranches() && html`<th>Branch</th>`}<th>Status</th><th>Address</th><th>Readings</th><th>Last report</th><th>Asset record</th></tr></thead>
       <tbody>${rows.map(d => html`<tr><td><b>${d.hostname || d.uid}</b><div class="sub">${[d.kind, d.manufacturer, d.model].filter(Boolean).join(' · ')}</div><div class="sub">${d.os}</div></td>${allBranches() && html`<td>${d.branchName}</td>`}
-        <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}</td>
+        <td>${pill(...DEVICE[d.status])}${d.status !== 'online' && html`<div class="sub">${d.lastReachableAt ? 'Last online ' + ago(d.lastReachableAt) : 'Never online'}</div>`}${d.alerts.filter(a => a.code !== 'connection').map(a => html`<div>${pill(a.level, a.text)}</div>`)}</td>
         <td class="mono">${d.ip || '—'}<div class="sub mono">${d.mac}</div></td><td>${readings(d.readings)}</td><td title="${fmtTime(d.lastReportAt)}">${ago(d.lastReportAt)}</td>
         <td>${d.assetId ? html`${d.assetName}<div class="sub mono">${d.assetTag}</div>` : can.edit() ? html`<button class="btn small" data-add="${d.id}">Add to assets</button>` : 'None'}</td></tr>`)}</tbody></table></div>`}</div>`);
   $('#refresh', page).addEventListener('click', route);

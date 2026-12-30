@@ -23,7 +23,8 @@ organisation.get('/overview', readers, async (req, res) => {
     CROSS JOIN LATERAL (SELECT count(*)::int AS devices,
         (count(*) FILTER (WHERE s = 'online'))::int AS online,
         (count(*) FILTER (WHERE s = 'unreachable'))::int AS unreachable,
-        (count(*) FILTER (WHERE s = 'silent'))::int AS silent
+        (count(*) FILTER (WHERE s = 'silent'))::int AS silent,
+        (count(*) FILTER (WHERE s = 'off'))::int AS off
       FROM (SELECT ${DEVICE_STATUS} AS s FROM devices d WHERE d.branch_id = b.id) x) d
     WHERE b.active ORDER BY b.name`, [RETIRED])).rows);
   res.json(rows);
